@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as qtmAccess from "../functions/_shared/qtmAccess";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluateAccessPath } from "../functions/_shared/accessPolicy";
 import type { AccessDomain, AccessEndpoint } from "../functions/_shared/adminAccess";
 import { createSession } from "../functions/_shared/auth";
@@ -74,16 +74,22 @@ async function read() {
 }
 
 async function save(data: AccessResponse, domain: AccessDomain, entries: Record<string, unknown>) {
+  const samlOnly = domain === "saml";
   const qtmOnly = domain === "qtm";
-  return call(qtmOnly ? "permissions" : domain, {
+  return call(qtmOnly || samlOnly ? "permissions" : domain, {
     mode: "delta", userId: data.userId, expectedRevision: data.revisions[domain],
+    ...(samlOnly && { samlOnly, expectedSamlMailbox: data.samlMailbox, pages: [] }),
     ...(qtmOnly && { qtmOnly, pages: [] }),
     ...entries,
   }, data.userId);
 }
 
-function signIn(data: AccessResponse, effect: string) {
+function saveQtm(data: AccessResponse, effect: string) {
   return save(data, "qtm", { permissions: [{ key: "service:qtm:access", effect }] });
+}
+
+function signIn(data: AccessResponse, effect: string) {
+  return save(data, "saml", { permissions: [{ key: "codex.access", effect }] });
 }
 
 async function stored() {
@@ -99,9 +105,8 @@ describe("admin access snapshot and writes", () => {
   it("returns authoritative gates from one target, with no provider metadata or hidden Mail records", async () => {
     const data = await read();
     expect(data).toMatchObject({
-      userId: "target", status: "active", globalStatus: "active", canManageAccess: true, canManageQtm: false,
-      serviceCatalog, pageGroups: pagePermissionGroups,
-
+      userId: "target", status: "active", globalStatus: "active", canManageAccess: true, canManageSaml: true, canManageQtm: false,
+      samlMailbox: mailbox, serviceCatalog, pageGroups: pagePermissionGroups,
     });
     expect(JSON.stringify(data)).not.toMatch(/provider_user_id|mail_password_binding|fixture-id|password_hash|mail:send|chemvault_mail/);
     expect(evaluateAccessPath(data, { page: "dashboard" })).toMatchObject({
@@ -134,10 +139,12 @@ describe("admin access snapshot and writes", () => {
     const saved = await read();
     expect(initialAccess(saved)).toEqual(initialAccess(preview));
     expect(saved.permissions).toContainEqual({ key: "legacy:custom", effect: "allow" });
-    expect(saved.permissions.some(({ key }) => key === "service:qtm:access")).toBe(false);
+    expect(saved.permissions.some(({ key }) => key === "codex.access")).toBe(false);
 
-    const access = stageChanges(saved, [], [{ domain: "permissions", key: "service:qtm:access", value: "allow" }]);
-    expect(() => accessPayload(saved, "permissions", access)).toThrow(/separately/);
+    const workspace = stageChanges(saved, [], [{ domain: "permissions", key: "service:qtm:access", value: "allow" }]);
+    expect(() => accessPayload(saved, "permissions", workspace)).toThrow(/separately/);
+    const access = stageChanges(saved, [], [{ domain: "permissions", key: "codex.access", value: "allow" }]);
+    expect((await call("permissions", accessPayload(saved, "permissions", access))).status).toBe(200);
     const inherited = stageChanges(saved, [], [{ domain: "pages", key: "file", value: "inherit" }]);
     expect((await call("pages", accessPayload(saved, "pages", inherited))).status).toBe(200);
     const reviewed = await read();
@@ -146,7 +153,7 @@ describe("admin access snapshot and writes", () => {
     const refreshed = await read();
     expect(initialAccess(refreshed).pages.file).toBe("inherit");
     expect(evaluateAccessPath(refreshed, { page: "file" }).blockedBy).toBe("service");
-    expect(evaluateAccessPath(refreshed, { permission: "service:qtm:access" }).allowed).toBe(false);
+    expect(evaluateAccessPath(refreshed, { permission: "codex.access" }).allowed).toBe(true);
   });
 
   it("saves only a filtered change, preserves stored metadata, and removes individual overrides on inheritance", async () => {
@@ -190,7 +197,7 @@ describe("admin access snapshot and writes", () => {
     expect(current.effectivePermissions).not.toContain("service:qtm:access");
     expect(current.effectivePermissions).not.toContain("api:read");
     expect(evaluateAccessPath(current, { page: "docs" }).allowed).toBe(true);
-    expect((await signIn(current, "deny")).status).toBe(403);
+    expect((await saveQtm(current, "deny")).status).toBe(403);
     const final = await read();
     expect(final.permissions.some(({ key }) => key === "service:qtm:access")).toBe(true);
 
@@ -198,13 +205,37 @@ describe("admin access snapshot and writes", () => {
     expect(final.serviceAccess).toEqual(current.serviceAccess);
   });
 
+  it("allows independent SSO, ordinary grants, pages and services to save without overwriting each other", async () => {
+    const initial = await read();
+    const old = await stored();
+    expect((await signIn(initial, "allow")).status).toBe(200);
+    expect((await stored()).permissions.filter((row) => row.permission_key !== "codex.access")).toEqual(old.permissions);
+    expect((await save(initial, "permissions", { permissions: [{ key: "api:read", effect: "deny" }], pages: [] })).status).toBe(200);
+    expect((await save(initial, "pages", { pages: [{ pageKey: "docs", status: "active" }] })).status).toBe(200);
+    const services = { services: [{ serviceKey: "chemvault_docs", status: "active" }] };
+    // The new Docs page makes opening its service a different decision.
+    expect((await save(initial, "services", services)).status).toBe(409);
+    expect((await save(await read(), "services", services)).status).toBe(200);
+    const current = await read();
+    expect(current.effectivePermissions).toContain("codex.access");
+    expect(current.effectivePermissions).not.toContain("api:read");
+    expect(evaluateAccessPath(current, { page: "docs" }).allowed).toBe(true);
+    expect((await signIn(initial, "deny")).status).toBe(409);
+    expect((await signIn(current, "inherit")).status).toBe(200);
+    const final = await read();
+    expect(final.permissions.some(({ key }) => key === "codex.access")).toBe(false);
+    expect(final.pageAccess).toEqual(current.pageAccess);
+    expect(final.serviceAccess).toEqual(current.serviceAccess);
+  });
+
   it("keeps legacy whole-set behavior for editable entries, preserving hidden and separate rules", async () => {
     await db.exec("INSERT INTO user_permissions (id,user_id,permission_key,effect,created_at) VALUES ('other','target','service:qtm:access','allow','2026')");
+    expect((await signIn(await read(), "allow")).status).toBe(200);
     expect((await call("permissions", { permissions: [{ key: "api:read", effect: "allow" }] })).status).toBe(200);
     expect((await stored()).pages).toHaveLength(3);
     expect((await call("permissions", { permissions: [], pages: [{ pageKey: "dashboard", status: "suspended" }] })).status).toBe(200);
     const after = await stored();
-    expect(after.permissions.map((row) => row.permission_key).sort()).toEqual(["legacy:custom", "mail:send", "service:qtm:access"]);
+    expect(after.permissions.map((row) => row.permission_key).sort()).toEqual(["codex.access", "legacy:custom", "mail:send", "service:qtm:access"]);
     expect(after.pages.map((row) => row.page_key)).toEqual(["dashboard", "retired"]);
     const pg = await call("pages", { pages: [{ pageKey: "profile", status: "active" }] });
     expect(await pg.json()).toMatchObject({ userId: "target", catalog: expect.any(Array), pages: expect.any(Array) });
@@ -218,15 +249,17 @@ describe("admin access snapshot and writes", () => {
     const mine = () => call("permissions", undefined, "operator").then((result) => result.json<AccessResponse>());
     const outsider = await mine();
     expect(outsider.canManageQtm).toBe(false);
-    expect((await signIn(outsider, "allow")).status).toBe(403);
+    expect((await saveQtm(outsider, "allow")).status).toBe(403);
     vi.spyOn(qtmAccess, "isQtmOwner").mockImplementation(({ id }) => id === "operator");
     const initial = await mine();
     const permission = "service:qtm:access";
     expect(initial.canManageQtm).toBe(true);
     expect(evaluateAccessPath(initial, { permission }).allowed).toBe(true);
-    expect((await signIn(await read(), "allow")).status).toBe(403);
+    expect((await saveQtm(await read(), "allow")).status).toBe(403);
     expect((await call("permissions", { permissions: [{ key: permission, effect: "deny" }] }, "operator")).status).toBe(400);
-    expect((await save(initial, "qtm", { permissions: [{ key: permission, effect: "deny" }, { key: "api:read", effect: "deny" }] })).status).toBe(400);
+    for (const key of ["api:read", "codex.access"]) {
+      expect((await save(initial, "qtm", { permissions: [{ key: permission, effect: "deny" }, { key, effect: "deny" }] })).status).toBe(400);
+    }
     expect((await save(initial, "qtm", { permissions: [{ key: permission, effect: "deny" }], pages: [{ pageKey: "file", status: "disabled" }] })).status).toBe(400);
     const changes = stageChanges(initial, [], [{ domain: "permissions", key: permission, value: "deny" }]);
     expect((await call("permissions", accessPayload(initial, "permissions", changes), "operator")).status).toBe(200);
@@ -234,14 +267,31 @@ describe("admin access snapshot and writes", () => {
     expect(suspended.canManageQtm).toBe(true);
     expect(suspended.effectivePermissions).not.toContain(permission);
     expect(evaluateAccessPath(suspended, { permission }).allowed).toBe(false);
-    expect((await signIn(initial, "allow")).status).toBe(409);
-    expect((await signIn(suspended, "allow")).status).toBe(200);
+    expect((await saveQtm(initial, "allow")).status).toBe(409);
+    expect((await saveQtm(suspended, "allow")).status).toBe(200);
     const restored = await mine();
     expect(evaluateAccessPath(restored, { permission }).allowed).toBe(true);
     expect(restored.effectivePermissions).toContain(permission);
-    expect((await signIn(restored, "inherit")).status).toBe(200);
+    expect((await saveQtm(restored, "inherit")).status).toBe(200);
     expect((await mine()).permissions.some((rule) => rule.key === permission)).toBe(false);
     expect(await auditCount()).toBe(3);
+  });
+
+  it("supports explicit legacy combined SSO updates and rejects stale sign-in echoes", async () => {
+    const initial = await read();
+    const signInEntry = { key: "codex.access", effect: "allow" };
+    const ordinary = { key: "api:read", effect: "allow" };
+    const pages = [{ pageKey: "dashboard", status: "active" }];
+    const combined = { permissions: [ordinary, signInEntry], pages };
+    expect((await call("permissions", { ...combined, expectedSamlMailbox: initial.samlMailbox })).status).toBe(200);
+    expect((await read()).effectivePermissions).toContain("codex.access");
+    const storedBefore = await stored();
+    expect((await call("permissions", { permissions: [ordinary, { key: "codex.access", effect: "deny" }], pages })).status).toBe(400);
+    expect(await stored()).toEqual(storedBefore);
+    expect((await call("permissions", { permissions: [{ key: "codex.access", effect: "inherit" }], pages: [] })).status).toBe(200);
+    const after = await stored();
+    expect(after.pages).toEqual(storedBefore.pages);
+    expect(after.permissions).toEqual(storedBefore.permissions.filter((row) => row.permission_key !== "codex.access"));
   });
 
   it("keeps role denies authoritative in the permission summary too", async () => {
@@ -252,7 +302,7 @@ describe("admin access snapshot and writes", () => {
     expect(evaluateAccessPath(data, { permission: "api:read" }).reason).toBe("denied_by_role_permission");
   });
 
-  it("rejects malformed, duplicate, mismatched and mixed QTM changes without partial writes", async () => {
+  it("rejects malformed, duplicate, mismatched and mixed SSO changes without partial writes", async () => {
     const before = await stored();
     const data = await read();
     const item = { pageKey: "dashboard", status: "disabled" };
@@ -264,8 +314,8 @@ describe("admin access snapshot and writes", () => {
     expect((await call("pages", { expectedRevision: data.revisions.pages, pages: [item] })).status).toBe(400);
     expect((await save(data, "pages", { pages: [item], services: [] })).status).toBe(400);
     expect((await save(data, "permissions", {
-      permissions: [{ key: "service:qtm:access", effect: "allow" }, { key: "api:read", effect: "deny" }], pages: [item],
-    })).status).toBe(403);
+      permissions: [{ key: "codex.access", effect: "allow" }, { key: "api:read", effect: "deny" }], pages: [item],
+    })).status).toBe(400);
     expect((await call("permissions", { permissions: [{ key: "mail:send", effect: "allow" }], pages: [] })).status).toBe(400);
     expect((await call("services", { services: [{ serviceKey: "chemvault_mail", status: "active" }] })).status).toBe(400);
     expect(await stored()).toEqual(before);
@@ -275,7 +325,7 @@ describe("admin access snapshot and writes", () => {
   it("denies protected targets, lifecycle locks, and delegated viewers while keeping account-admin compatibility", async () => {
     for (const role of ["super_admin", "owner"]) {
       await db.prepare("UPDATE users SET system_role=? WHERE id='target'").bind(role).run();
-      expect(await read()).toMatchObject({ canManageAccess: false, canManageQtm: false });
+      expect(await read()).toMatchObject({ canManageAccess: false, canManageSaml: false });
       expect((await call("permissions", { permissions: [], pages: [] })).status).toBe(403);
     }
     await db.exec("UPDATE users SET system_role='user',global_status='deletion_pending' WHERE id='target'");
@@ -287,11 +337,12 @@ describe("admin access snapshot and writes", () => {
     await db.exec(`INSERT INTO user_permissions (id,user_id,permission_key,effect,created_at)
       VALUES('operator-edit','operator','admin:permissions:edit','allow','2026')`);
     const delegated = await read();
-    expect(delegated).toMatchObject({ canManageAccess: true, canManageQtm: false });
+    expect(delegated).toMatchObject({ canManageAccess: true, canManageSaml: false, samlMailbox: null });
+    expect((await saveQtm(delegated, "allow")).status).toBe(403);
     expect((await signIn(delegated, "allow")).status).toBe(403);
     expect((await save(delegated, "pages", { pages: [{ pageKey: "file", status: "active" }] })).status).toBe(200);
     await db.exec("UPDATE users SET role='admin' WHERE id='operator'");
-    expect((await signIn(await read(), "allow")).status).toBe(403);
+    expect((await signIn(await read(), "allow")).status).toBe(200);
   });
 
   it.each([
@@ -320,11 +371,26 @@ describe("admin access snapshot and writes", () => {
       await db.exec("UPDATE users SET email='other@example.test' WHERE id='operator'");
       return batch(statements);
     });
-    expect((await signIn(data, "deny")).status).toBe(409);
+    expect((await saveQtm(data, "deny")).status).toBe(409);
     expect(await auditCount()).toBe(0);
   });
 
-  it("rejects a stale page set or account before applying a permission edit", async () => {
+  it("keeps SSO revisions independent from normal account grants and role permissions", async () => {
+    const data = await read();
+    await db.exec(`UPDATE user_permissions SET effect='deny' WHERE id='view';
+                   UPDATE role_permissions SET effect='deny' WHERE system_role='user' AND permission_key='page:dashboard:view'`);
+    expect((await signIn(data, "allow")).status).toBe(200);
+    const changed = await read();
+    await db.exec(`INSERT INTO role_permissions (id,system_role,permission_key,effect,created_at)
+                   VALUES('block-sign-in','user','codex.access','deny','2026')`);
+    expect((await signIn(changed, "deny")).status).toBe(409);
+    expect((await save(changed, "permissions", { permissions: [{ key: "api:read", effect: "deny" }], pages: [] })).status).toBe(200);
+    const latest = await read();
+    expect(latest.effectivePermissions).not.toContain("codex.access");
+    expect(latest.permissions).toContainEqual({ key: "codex.access", effect: "allow" });
+  });
+
+  it("rejects a stale page set, account or mailbox before applying a permission edit", async () => {
     const initial = await read();
     const patch = { permissions: [{ key: "api:read", effect: "deny" }], pages: [] };
     await db.exec("UPDATE page_access SET status='suspended' WHERE id='dashboard'");
@@ -332,7 +398,10 @@ describe("admin access snapshot and writes", () => {
     const same = await read();
     await db.exec("UPDATE users SET name='Updated' WHERE id='target'");
     expect((await save(same, "permissions", patch)).status).toBe(409);
-
+    const bound = await read();
+    await db.exec("DELETE FROM external_identities");
+    expect((await signIn(bound, "allow")).status).toBe(409);
+    expect((await signIn(await read(), "allow")).status).toBe(400);
     expect(await auditCount()).toBe(0);
   });
 
@@ -341,7 +410,7 @@ describe("admin access snapshot and writes", () => {
     ["operator", "UPDATE users SET system_role='user' WHERE id='operator'"],
     ["grants", "UPDATE user_permissions SET effect='deny' WHERE id='read'"],
     ["page", "UPDATE page_access SET status='disabled' WHERE id='profile'"],
-
+    ["mailbox", "UPDATE external_identities SET provider_user_id='second-id'"],
   ])("checks the %s again inside the writing transaction", async (domain, update) => {
     const data = await read();
     const batch = db.batch.bind(db);
@@ -349,13 +418,13 @@ describe("admin access snapshot and writes", () => {
       await db.exec(update);
       return batch(statements);
     });
-    const result = await save(data, "permissions", {
+    const result = domain === "mailbox" ? await signIn(data, "allow") : await save(data, "permissions", {
       permissions: [{ key: "api:write", effect: "allow" }], pages: [{ pageKey: "docs", status: "active" }],
     });
     expect(result.status).toBe(409);
     const current = await stored();
     expect(current.permissions.find((row) => row.id === "write")?.effect).toBe("deny");
-    expect(current.permissions.some((row) => row.permission_key === "service:qtm:access")).toBe(false);
+    expect(current.permissions.some((row) => row.permission_key === "codex.access")).toBe(false);
     expect(current.pages.some((row) => row.page_key === "docs")).toBe(false);
     expect(await auditCount()).toBe(0);
   });

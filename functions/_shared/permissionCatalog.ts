@@ -255,6 +255,8 @@ const categoryByPrefix: Record<string, string> = {
   api: "api",
 };
 
+export const codexAccessPermission = "codex.access";
+
 export const permissionSeeds: PermissionSeed[] = [
   ...servicePermissions,
   ...featurePermissions,
@@ -283,7 +285,12 @@ export const permissionSeeds: PermissionSeed[] = [
       ? "Available by default after service entry is allowed. Deny blocks the principal workspace and archive operations; Allow restores full service access."
       : `Allows ${key}.`,
   category: categoryByPrefix[key.split(":")[0]] || "custom",
-}));
+})).concat({
+  key: codexAccessPermission,
+  name: "OpenAI Codex SSO",
+  description: "Sign in to OpenAI with a verified ChemVault mailbox. Requires an individual grant.",
+  category: "feature",
+});
 
 export const defaultRolePermissions: Record<SystemRole, string[]> = {
   user: [

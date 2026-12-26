@@ -108,6 +108,12 @@ describe("account confirmation before a sign-in redirect", () => {
 describe("sign-in context", () => {
   const support = "/pages/feedback?type=account&source=user-login";
 
+  it("returns to the SAML worker after login without leaking the flow to support", () => {
+    const url = "https://user.chemvault.science/saml/openai/continue?flow=abcdefghijklmnopqrstuv";
+    expect(signInContext(url)).toEqual({ returnTo: url, productName: "OpenAI", supportPath: support });
+    expect(signInContext(url.replace("user.", "app.")).productName).not.toBe("OpenAI");
+  });
+
   it("keeps a trusted return target on the login page but sends only a product key to support", () => {
     const target = "https://file.chemvault.science/files/folder-7?view=list&sort=name#private";
     expect(signInContext(target)).toEqual({ returnTo: target, productName: "Files", supportPath: support + "&product=files" });

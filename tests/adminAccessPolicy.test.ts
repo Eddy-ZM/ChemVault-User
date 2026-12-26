@@ -6,7 +6,7 @@ import type { AccessSnapshot, UserRow } from "../functions/_shared/types";
 
 const settings: AccessPathData = {
   status: "active", globalStatus: "active", systemRole: "user",
-  bootstrapPermissions: [],
+  bootstrapPermissions: [], samlMailbox: null,
   permissions: [{ key: "page:dashboard:view", effect: "allow" }],
   rolePermissions: [{ key: "service:chemvault_user:access", effect: "allow" }],
   serviceAccess: [], pageAccess: [], pageGroups: pagePermissionGroups,
@@ -91,6 +91,18 @@ describe("admin saved and draft access decisions", () => {
     expect(evaluateAccessPath({ ...granted, bootstrapPermissions: [input.permission] }, input)).toMatchObject({ allowed: true });
     expect(evaluateAccessPath({
       ...granted, bootstrapPermissions: [input.permission], rolePermissions: [{ key: input.permission, effect: "deny" }],
+    }, input)).toMatchObject({ allowed: false, blockedBy: "permission", reason: "denied_by_role_permission" });
+  });
+
+  it("requires explicit SSO and a verified mailbox, including for owners", () => {
+    const input = { permission: "codex.access" };
+    const owner = { ...settings, systemRole: "owner", rolePermissions: [{ key: input.permission, effect: "allow" as const }] };
+    expect(evaluateAccessPath(owner, input)).toMatchObject({ allowed: false, blockedBy: "permission" });
+    const granted = { ...owner, permissions: owner.rolePermissions };
+    expect(evaluateAccessPath(granted, input)).toMatchObject({ allowed: false, blockedBy: "mailbox" });
+    expect(evaluateAccessPath({ ...granted, samlMailbox: "member@example.test" }, input)).toMatchObject({ allowed: true });
+    expect(evaluateAccessPath({
+      ...granted, samlMailbox: "member@example.test", rolePermissions: [{ key: input.permission, effect: "deny" }],
     }, input)).toMatchObject({ allowed: false, blockedBy: "permission", reason: "denied_by_role_permission" });
   });
 

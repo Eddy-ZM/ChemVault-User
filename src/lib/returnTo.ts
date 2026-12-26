@@ -42,7 +42,8 @@ export function signInContext(rawValue: string | null | undefined) {
   }
   const preview = hostname.match(/(?:^|\.)chemvault-(files|docs|lab)\.pages\.dev$/)?.[1] as "files" | "docs" | "lab" | undefined;
   const product = productHosts.get(hostname) ?? preview;
-  const productName = product ? products[product] : isRepresentativeMail(hostname) ? "the Student Representative Mail System" : "";
+  const openAI = /^https:\/\/user\.chemvault\.science\/saml\/openai\/continue\?flow=[\w-]{22}$/.test(returnTo);
+  const productName = openAI ? "OpenAI" : product ? products[product] : isRepresentativeMail(hostname) ? "the Student Representative Mail System" : "";
   // Never copy the destination URL, state, user identifiers or query into a ticket.
   const supportPath = "/pages/feedback?type=account&source=user-login" + (product ? "&product=" + product : "");
   return { returnTo, productName, supportPath };

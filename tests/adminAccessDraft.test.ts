@@ -10,17 +10,17 @@ function settings(): AccessSnapshot {
   const keys = [
     ...pagePermissionGroups.flatMap((group) => group.permissionKeys),
     ...serviceCatalog.map((service) => "service:" + service.key + ":access"),
-    "service:custom:review", "service:custom:access", "service:qtm:access", "api:read",
+    "service:custom:review", "service:custom:access", "codex.access", "service:qtm:access", "api:read",
   ];
   return {
     userId: "target", targetIdentity: { name: "Member", email: "member@example.test", role: "free", updatedAt: "1" },
     status: "active", globalStatus: "active", systemRole: "staff", canManageAccess: true, accessRestriction: null,
     rolePermissions: [], effectivePermissions: [], bootstrapPermissions: [],
-    revisions: { permissions: "rules", pages: "pages", services: "services", qtm: "workspace" },
-    canManageQtm: true,
+    revisions: { permissions: "rules", pages: "pages", services: "services", saml: "sso", qtm: "workspace" },
+    canManageQtm: true, canManageSaml: true, samlMailbox: "member@example.test",
     permissions: [
       { key: "page:dashboard:view", effect: "allow" }, { key: "file:upload", effect: "deny" },
-      { key: "service:qtm:access", effect: "allow" }, { key: "hidden:unlisted", effect: "deny" },
+      { key: "service:qtm:access", effect: "allow" }, { key: "codex.access", effect: "allow" }, { key: "hidden:unlisted", effect: "deny" },
       { key: "service:custom:review", effect: "allow" },
     ],
     pageAccess: [{ pageKey: "dashboard", status: "active" }, { pageKey: "hidden", status: "suspended" }],
@@ -43,7 +43,7 @@ describe("scoped access previews and payloads", () => {
     expect(initialAccess(next).permissions["file:upload"]).toBe("inherit");
     expect(initialAccess(next).pages.security).toBe("inherit");
     expect(accessPayload(data, "permissions", changes)).toEqual({
-      userId: "target", mode: "delta", expectedRevision: "rules", qtmOnly: false, pages: [],
+      userId: "target", mode: "delta", expectedRevision: "rules", samlOnly: false, pages: [],
       permissions: [{ key: "file:upload", effect: "inherit" }],
     });
     expect(stageChanges(data, changes, [{ domain: "permissions", key: "file:upload", value: "deny" }])).toEqual([]);
@@ -57,16 +57,22 @@ describe("scoped access previews and payloads", () => {
     const ordinary = permissionRows(data, data, []);
     expect(ordinary.every((row) => !row.actions.some(({ definition }) => definition.key === "service:qtm:access"))).toBe(true);
     const all = stageChanges(data, [], groups.filter((row) => row.path).flatMap((row) => levelInputs(row, "manage")));
-    expect(all.every((change) => change.key !== "service:qtm:access" && !change.key.startsWith("service:"))).toBe(true);
+    expect(all.every((change) => change.key !== "codex.access" && !change.key.startsWith("service:"))).toBe(true);
     const suggested = optionalDependencies(data, all);
     expect(suggested).toContain("chemvault_docs");
     for (const key of ["chemvault_admin", "chemvault_main_admin", "chemvault_user", "chemvault_file"]) {
       expect(suggested).not.toContain(key);
     }
-    const signIn = { domain: "permissions", key: "service:qtm:access", value: "deny" } as const;
-    expect(() => accessPayload(data, "permissions", stageChanges(data, all, [signIn]))).toThrow(/separately/);
-    expect(accessPayload(data, "permissions", stageChanges(data, [], [signIn]))).toMatchObject({
+    const workspace = { domain: "permissions", key: "service:qtm:access", value: "deny" } as const;
+    expect(() => accessPayload(data, "permissions", stageChanges(data, all, [workspace]))).toThrow(/separately/);
+    expect(accessPayload(data, "permissions", stageChanges(data, [], [workspace]))).toMatchObject({
       expectedRevision: "workspace", qtmOnly: true, pages: [],
+    });
+    const signIn = { domain: "permissions", key: "codex.access", value: "deny" } as const;
+    expect(() => accessPayload(data, "permissions", stageChanges(data, all, [signIn]))).toThrow(/separately/);
+    expect(() => accessPayload(data, "permissions", stageChanges(data, [], [workspace, signIn]))).toThrow(/separately/);
+    expect(accessPayload(data, "permissions", stageChanges(data, [], [signIn]))).toMatchObject({
+      expectedRevision: "sso", samlOnly: true, expectedSamlMailbox: data.samlMailbox, pages: [],
     });
   });
 

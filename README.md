@@ -23,6 +23,7 @@ User Center 也是账户数据生命周期的唯一入口：用户可请求跨�
 - 支持 Apple Account、Google、Microsoft 和 GitHub 登录。
 - 登录后可返回原本访问的 ChemVault 服务页面。
 - 生产环境注册流程包含人机验证，减少批量注册和滥用。
+- 为 OpenAI 工作区提供 SAML 2.0 身份验证，供 Codex 使用 ChatGPT 登录。成员需单独授权，配置和验证步骤见 [OpenAI SAML 接入指南](docs/openai-saml.md)。
 
 ### 用户仪表盘
 

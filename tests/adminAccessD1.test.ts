@@ -1,5 +1,6 @@
-import { expect, it } from "vitest";
 import { qtmPermission } from "../functions/_shared/accessPolicy";
+import { expect, it } from "vitest";
+import { codexAccessPermission } from "../functions/_shared/permissionCatalog";
 import type { AccessSnapshot } from "../src/lib/adminAccess";
 import { createAdminWorker } from "./helpers/adminWorker";
 
@@ -28,7 +29,7 @@ it("runs the three access editors, competing saves and permission checks through
     expect((await member(base + "permissions")).status).toBe(403);
     const initial = await read();
     const permissions = initial.definitions
-      .filter(({ key }) => key !== qtmPermission)
+      .filter(({ key }) => key !== codexAccessPermission && key !== qtmPermission)
       .map(({ key }) => ({ key, effect: key === "page:dashboard:view" ? "allow" : "deny" }));
     const pages = initial.pageGroups.map(({ key }) => ({ pageKey: key, status: key === "dashboard" ? "active" : "disabled" }));
     const body = { mode: "delta", expectedRevision: initial.revisions.permissions, permissions, pages };
@@ -39,7 +40,7 @@ it("runs the three access editors, competing saves and permission checks through
     expect(await count("user_permissions")).toBe(permissions.length);
     expect(await count("page_access")).toBe(pages.length);
     expect(await count("audit_logs")).toBe(1);
-    expect(await db.prepare("SELECT id FROM user_permissions WHERE permission_key=?").bind(qtmPermission).first()).toBeNull();
+    expect(await db.prepare("SELECT id FROM user_permissions WHERE permission_key=?").bind(codexAccessPermission).first()).toBeNull();
 
     const after = await read();
     expect((await api(base + "pages", { method: "PATCH", body: {
@@ -55,6 +56,8 @@ it("runs the three access editors, competing saves and permission checks through
     expect(await (await member(check + "&page=dashboard&service=chemvault_user")).json())
       .toMatchObject({ allowed: false, reason: "service_disabled" });
 
+    expect(await db.prepare("SELECT id FROM user_permissions WHERE permission_key=?").bind(qtmPermission).first()).toBeNull();
+
     // An administrator cannot enable a personal workspace for any other member.
     expect((await api(base + "permissions", { method: "PATCH", body: {
       mode: "delta", expectedRevision: initial.revisions.qtm, qtmOnly: true, userId: "target",
@@ -63,6 +66,15 @@ it("runs the three access editors, competing saves and permission checks through
     expect(await count("user_permissions")).toBe(permissions.length);
     expect(await count("page_access")).toBe(pages.length - 1);
     expect(await count("audit_logs")).toBe(3);
+
+    // The original sign-in review remains current despite unrelated saves.
+    expect((await api(base + "permissions", { method: "PATCH", body: {
+      mode: "delta", expectedRevision: initial.revisions.saml, samlOnly: true, expectedSamlMailbox: mailbox,
+      permissions: [{ key: codexAccessPermission, effect: "allow" }], pages: [],
+    } })).status).toBe(200);
+    expect(await count("user_permissions")).toBe(permissions.length + 1);
+    expect(await count("page_access")).toBe(pages.length - 1);
+    expect(await count("audit_logs")).toBe(4);
   } finally {
     await worker.dispose();
   }

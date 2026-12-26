@@ -240,7 +240,7 @@ export function AdminMailboxEditor({ account, fixedOwner, onClose }: {
 
   if (current && confirmDelete) return (
     <ConfirmDialog open title="Delete mailbox?" confirmLabel="Delete mailbox" tone="danger" busy={busy}
-      description={`Soft delete ${current.mailAddress} from ${owner?.email || current.userId} in User Center. The main account and other mailboxes stay unchanged.`}
+      description={`Soft delete ${current.mailAddress} from ${owner?.email || current.userId} in User Center. The main account and other mailboxes stay unchanged. This may affect Codex sign-in.`}
       onCancel={() => {
         restoreDeleteFocus.current = true;
         setConfirmDelete(false);
@@ -322,8 +322,12 @@ export function AdminMailboxEditor({ account, fixedOwner, onClose }: {
             ? "Stored aliases could not be read. The address and aliases are locked. Other changes leave them intact."
             : "Use up to 20 distinct email addresses, separated by commas."}</p>
         </div>
-        <p className="inline-help">ChemVault Mail sets the Mail role.</p>
-        {selected && (selected.mailCount || selected.mailAddress) ? <p className="alert-info">This account already has a mailbox.</p> : null}
+        <p className="inline-help">ChemVault Mail sets the Mail role. Codex sign-in requires a separate grant and a single linked mailbox that is active and verified.</p>
+        {selected && (selected.mailCount || selected.mailAddress) ? (
+          <p className="alert-info">This account already has a mailbox. Adding another blocks Codex sign-in while multiple mailboxes are linked.</p>
+        ) : changes.some(({ field }) => field === "mailAddress" || field === "mailStatus") ? (
+          <p className="alert-info">Changing the address or status may affect eligibility for Codex sign-in.</p>
+        ) : null}
         {current && !dirtyCount && !conflict && (
           <div className="mail-danger">
             <button type="button" ref={deleteButton} onClick={() => setConfirmDelete(true)}>

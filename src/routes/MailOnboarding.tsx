@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, KeyRound, Mail, Send, UserRound } from "lucide-react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { PublicPage } from "../components/Suite";
 import { ButtonSpinner, StatusBadge } from "../components/UiPrimitives";
 import { useToast } from "../components/Toast";
@@ -35,11 +35,77 @@ function messageForError(error: unknown, fallback: string): string {
   return fallback;
 }
 
+function VerifyMailbox({ account }: { account: MailAccount | null }) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState(false);
+
+  async function verify(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!account || busy || verified) return;
+    const form = event.currentTarget;
+    const password = new FormData(form).get("password");
+    setBusy(true);
+    setError("");
+    try {
+      const response = await apiRequest<{ ok: boolean; mailAccount: MailAccount }>("/api/user/mail-binding", {
+        method: "POST",
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({ verifyAccountId: account.id, mailAddress: account.mailAddress, password }),
+      });
+      if (!response?.ok || response.mailAccount?.id !== account.id || response.mailAccount.mailAddress !== account.mailAddress) {
+        throw new Error("We could not confirm verification. Refresh this page and try again.");
+      }
+      setVerified(true);
+    } catch (err) {
+      setError(messageForError(err, "Mailbox verification failed."));
+    } finally {
+      form.reset();
+      setBusy(false);
+    }
+  }
+
+  return (
+    <PublicPage className="auth-page mail-onboarding-page">
+      <section className="auth-card mail-onboarding-card">
+        <h1>Verify your ChemVault mailbox</h1>
+        {!account ? (
+          <p>Link your mailbox first. <Link className="underline" to="/onboarding/mail">Set up ChemVault Mail</Link></p>
+        ) : account.mailStatus !== "active" || !account.canLoginMail ? (
+          <p>Ask your administrator to enable mail sign-in for {account.mailAddress}.</p>
+        ) : verified ? (
+          <p className="alert-success" role="status">
+            Mailbox verified. Ask your administrator to confirm OpenAI access for {account.mailAddress}, then restart sign-in from OpenAI.
+          </p>
+        ) : (
+          <form className="grid gap-4" onSubmit={verify} aria-busy={busy}>
+            <p>Enter the password for your linked mailbox. Your administrator manages OpenAI access separately.</p>
+            <label>
+              Linked mailbox
+              <input value={account.mailAddress} readOnly type="email" autoComplete="username" />
+            </label>
+            <label>
+              ChemVault Mail password
+              <input name="password" type="password" autoComplete="current-password" required disabled={busy} />
+            </label>
+            {error ? <p className="alert-error" role="alert">{error}</p> : null}
+            <button type="submit" className="primary-button" disabled={busy}>
+              {busy ? <ButtonSpinner label="Verifying…" /> : "Verify mailbox"}
+            </button>
+          </form>
+        )}
+        <Link className="underline" to="/dashboard">Return to dashboard</Link>
+      </section>
+    </PublicPage>
+  );
+}
+
 export function MailOnboarding() {
   const { user, refresh, setUser } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const verifyOnly = searchParams.get("verify") === "1";
   const rawReturnTo = getSafeReturnTo(searchParams.get("returnTo"));
   const returnTo = rawReturnTo.startsWith("/onboarding/mail") ? "/dashboard" : rawReturnTo;
   const provider = searchParams.get("provider") || user?.source || "";
@@ -65,8 +131,8 @@ export function MailOnboarding() {
   }, [refresh]);
 
   useEffect(() => {
-    if (user?.mailAccount) navigateToReturnTo(returnTo, navigate);
-  }, [navigate, returnTo, user?.mailAccount]);
+    if (user?.mailAccount && !verifyOnly) navigateToReturnTo(returnTo, navigate);
+  }, [navigate, returnTo, user?.mailAccount, verifyOnly]);
 
   useEffect(() => {
     setMailAddress(defaultMailAddress);
@@ -82,6 +148,9 @@ export function MailOnboarding() {
   }, [profileInitialized, shouldCollectFreshProfile, user]);
 
   if (!user) return null;
+  if (verifyOnly) return (
+    <VerifyMailbox key={`${user.mailAccount?.id}:${user.mailAccount?.mailAddress}`} account={user.mailAccount ?? null} />
+  );
 
   function buildProfilePayload() {
     const name = profileName.trim();

@@ -37,7 +37,7 @@ export function catalogRows(access: AccessSnapshot, preview: AccessSnapshot, sco
 }
 
 export function isBlocked(decision: AccessPathDecision) {
-  return !decision.allowed && (decision.blockedBy === "account" ||
+  return !decision.allowed && (decision.blockedBy === "account" || decision.blockedBy === "mailbox" ||
     decision.blockedBy === "service" || decision.reason === "page_disabled");
 }
 

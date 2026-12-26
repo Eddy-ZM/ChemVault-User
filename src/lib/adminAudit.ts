@@ -39,6 +39,7 @@ const fieldLabels = new Map([
   ["globalStatus", "Global status"], ["mailRole", "Mail role"], ["mailStatus", "Mailbox status"],
   ["mailboxQuotaMb", "Mailbox quota"], ["key", "Key"], ["created", "Created"], ["updated", "Updated"],
   ["skipped", "Skipped"], ["failed", "Failed"], ["permission:" + qtmPermission, "QTM Workspace"],
+  ["permission:codex.access", "OpenAI Codex SSO"],
 ]);
 
 // Keep the original key and numeric values in the separate technical view.

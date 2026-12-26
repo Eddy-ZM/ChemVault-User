@@ -5,7 +5,7 @@ import type { AccessStatus, CatalogEntry, PermissionDefinition, PermissionEffect
 export type LocalEffect = PermissionEffect | "inherit";
 export type LocalPageStatus = AccessStatus | "inherit";
 export type PagePermissionLevel = "denied" | "read" | "manage" | "mixed";
-
+export const codexAccessPermission = "codex.access";
 
 export interface PageGroupDefinition {
   key: string;
@@ -27,11 +27,13 @@ export interface AccessSnapshot {
   globalStatus: string;
   serviceCatalog: CatalogEntry[];
   serviceAccess: Array<{ serviceKey: string; status: AccessStatus }>;
-  revisions: Record<AccessEditor | "qtm", string>;
+  revisions: Record<AccessEditor | "qtm" | "saml", string>;
   userId: string;
   targetIdentity: { name: string; email: string; role: string; updatedAt: string };
   systemRole: string;
+  samlMailbox: string | null;
   canManageQtm: boolean;
+  canManageSaml: boolean;
   permissions: PermissionGrant[];
   rolePermissions: PermissionGrant[];
   effectivePermissions: string[];
@@ -62,7 +64,7 @@ export function buildPermissionPageGroups(definitions: PermissionDefinition[], p
   const byKey = new Map(definitions.map((definition) => [definition.key, definition]));
   const assigned = new Set(pageGroups.flatMap((group) => group.permissionKeys));
   const groups = pageGroups.map((group) => {
-    const permissions = group.permissionKeys.filter((key) => key !== qtmPermission).map((key) => byKey.get(key)).filter((item): item is PermissionDefinition => Boolean(item));
+    const permissions = group.permissionKeys.filter((key) => key !== qtmPermission && key !== codexAccessPermission).map((key) => byKey.get(key)).filter((item): item is PermissionDefinition => Boolean(item));
     return {
       ...group,
       permissions,
@@ -71,7 +73,7 @@ export function buildPermissionPageGroups(definitions: PermissionDefinition[], p
     };
   });
   const unassignedPermissions = definitions.filter((definition) =>
-    definition.key !== qtmPermission && !assigned.has(definition.key) && !isEntryGrant(definition.key, services),
+    definition.key !== qtmPermission && definition.key !== codexAccessPermission && !assigned.has(definition.key) && !isEntryGrant(definition.key, services),
   );
   const syntheticGroups = [
     {
@@ -167,7 +169,7 @@ export function levelInputs(group: PermissionPageGroup, level: Exclude<PagePermi
     updates.push({ domain: "pages", key: group.key, value: level === "inherit" ? "inherit" : level === "denied" ? "disabled" : "active" });
   }
   for (const { key } of group.permissions) {
-    if (key === qtmPermission) continue;
+    if (key === qtmPermission || key === codexAccessPermission) continue;
     const deny = level === "denied" || (level === "read" && !isReadPermission(key));
     updates.push({ domain: "permissions", key, value: level === "inherit" ? "inherit" : deny ? "deny" : "allow" });
   }
@@ -201,13 +203,17 @@ export function previewAccess(data: AccessSnapshot, changes: AccessChange[]): Ac
 
 export function accessPayload(data: AccessSnapshot, editor: AccessEditor, changes: AccessChange[]) {
   const qtmOnly = changes.some((item) => item.key === qtmPermission);
-  const expectedRevision = data.revisions[qtmOnly ? "qtm" : editor];
+  const samlOnly = changes.some((item) => item.key === codexAccessPermission);
+  const expectedRevision = data.revisions[qtmOnly ? "qtm" : samlOnly ? "saml" : editor];
   if (!data.canManageAccess || !expectedRevision || !changes.length) throw new Error("Editing is unavailable. Reload and check your access.");
   if (changes.some((item) => item.domain !== editor && !(editor === "permissions" && item.domain === "pages"))) {
     throw new Error("Review the scope of these changes before saving.");
   }
   if (qtmOnly && (changes.length !== 1 || editor !== "permissions" || !data.canManageQtm)) {
     throw new Error("Review QTM Workspace separately for the designated account.");
+  }
+  if (samlOnly && (changes.length !== 1 || editor !== "permissions" || !data.canManageSaml || (changes[0].value === "allow" && !data.samlMailbox))) {
+    throw new Error("Review OpenAI sign-in separately and check the verified mailbox.");
   }
   const eligible = new Set(optionalDependencies(data, changes).map((key) => "service:" + key + ":access"));
   if (changes.some((change) => change.dependency && (editor !== "permissions" || !eligible.has(change.key)))) {
@@ -218,7 +224,9 @@ export function accessPayload(data: AccessSnapshot, editor: AccessEditor, change
   const pages = changes.filter(({ domain }) => domain === "pages").map(({ key, value }) => ({ pageKey: key, status: value }));
   if (editor === "pages") return { ...base, pages };
   return {
-    ...base, pages, qtmOnly,
+    ...base, pages, samlOnly,
+    ...(qtmOnly ? { qtmOnly: true } : {}),
+    ...(samlOnly ? { expectedSamlMailbox: data.samlMailbox } : {}),
     permissions: changes.filter(({ domain }) => domain === "permissions").map(({ key, value }) => ({ key, effect: value })),
   };
 }
@@ -230,7 +238,7 @@ export const reasons: Record<AccessPathDecision["reason"], string> = {
   allowed_by_page_access: "Active page override", denied_by_user_permission: "Direct deny",
   denied_by_role_permission: "Denied by role", user_inactive: "Account inactive", service_disabled: "Service blocked",
   page_disabled: "Page blocked", missing_permission: "No matching grant", missing_page_access: "No page access",
-  missing_service_access: "No service access", external_authority: "Decided by ChemVault Mail",
+  missing_service_access: "No service access", mailbox_required: "Verified mailbox required", external_authority: "Decided by ChemVault Mail",
 };
 
 export function resultLabel(decision: AccessPathDecision) {
@@ -238,6 +246,7 @@ export function resultLabel(decision: AccessPathDecision) {
   if (decision.allowed) return "Allowed";
   if (decision.blockedBy === "account") return "Blocked by account";
   if (decision.blockedBy === "service") return "Blocked by service";
+  if (decision.blockedBy === "mailbox") return "Blocked by mailbox";
   if (decision.blockedBy === "page" && decision.reason === "page_disabled") return "Blocked by page";
   return "Denied";
 }

@@ -197,35 +197,47 @@ export async function signMailSsoAssertion(
   return toBase64Url(new Uint8Array(signature));
 }
 
-export async function findUserByMailIdentity(db: D1Database, email: string, mailUserId?: string | null): Promise<UserRow | null> {
-  if (mailUserId) {
-    const row = await db
-      .prepare(
-        `SELECT user_id FROM external_identities
-         WHERE provider = ? AND provider_user_id = ?
-         LIMIT 1`,
-      )
-      .bind(mailProvider, mailUserId)
-      .first<{ user_id: string }>();
-    if (row?.user_id) return await getUserById(db, row.user_id);
+export async function findUserByMailIdentity(
+  db: D1Database,
+  email: string,
+  mailUserId?: string | null,
+  passwordOwnerId?: string,
+): Promise<UserRow | null> {
+  const address = normalizeEmail(email);
+  const principal = mailUserId?.trim() || null;
+  const [primary, mailbox, identities] = await Promise.all([
+    getUserByEmail(db, address),
+    db.prepare("SELECT user_id, mail_status, can_login_mail FROM mail_accounts WHERE mail_address = ?")
+      .bind(address).first<Pick<MailAccountRow, "user_id" | "mail_status" | "can_login_mail">>(),
+    db.prepare(`SELECT user_id, provider_user_id, provider_email FROM external_identities
+                WHERE provider = ? AND (provider_email = ? OR provider_user_id = ?)`)
+      .bind(mailProvider, address, principal).all<Pick<ExternalIdentityRow, "user_id" | "provider_user_id" | "provider_email">>(),
+  ]);
+  const identity = identities.results[0];
+  const ownerId = mailbox?.user_id ?? identity?.user_id;
+  // Only the existing primary-account password check may use a previously
+  // assigned mailbox without a provider ID. SSO and address lookup need a link.
+  const knownOwner = !identity && passwordOwnerId && mailbox?.user_id === passwordOwnerId;
+  if (identities.results.length > 1 ||
+      (identity && (identity.provider_email !== address || identity.user_id !== ownerId ||
+        (identity.provider_user_id && identity.provider_user_id !== principal))) ||
+      (mailbox && (mailbox.mail_status !== "active" || !mailbox.can_login_mail)) ||
+      (primary && ownerId && ownerId !== primary.id) ||
+      (!primary && ownerId && (!mailbox || !principal || (!knownOwner && identity?.provider_user_id !== principal)))) {
+    throw new ApiError("FORBIDDEN", "This mailbox requires verification in User Center.", 403);
   }
-
-  const identity = await db
-    .prepare(
-      `SELECT user_id FROM external_identities
-       WHERE provider = ? AND provider_email = ?
-       LIMIT 1`,
-    )
-    .bind(mailProvider, email)
-    .first<{ user_id: string }>();
-  if (identity?.user_id) return await getUserById(db, identity.user_id);
-
-  return await getUserByEmail(db, email);
+  if (primary || !ownerId) return primary;
+  const owner = await getUserById(db, ownerId);
+  if (!owner) throw new ApiError("FORBIDDEN", "The linked account is unavailable.", 403);
+  return owner;
 }
 
 export async function upsertMailSsoUser(env: Env, assertion: { email: string; name: string; mailUserId: string | null }): Promise<UserRow> {
   const now = new Date().toISOString();
   let user = await findUserByMailIdentity(env.DB, assertion.email, assertion.mailUserId);
+  assertUserCanAuthenticate(user);
+  // A linked login must not rewrite the primary account's profile or source.
+  if (user && user.email !== normalizeEmail(assertion.email)) return user;
 
   if (!user) {
     const id = randomId("user");
@@ -233,12 +245,14 @@ export async function upsertMailSsoUser(env: Env, assertion: { email: string; na
       `INSERT INTO users (
         id, email, password_hash, name, avatar_url, institution, field_of_interest,
         bio, website, role, system_role, source, global_status, status, created_at, updated_at, last_login_at
-      ) VALUES (?, ?, 'mail_system_sso_only', ?, NULL, NULL, NULL, NULL, NULL, 'free', 'user', 'mail_system', 'active', 'active', ?, ?, NULL)`,
+      ) SELECT ?, ?, 'mail_system_sso_only', ?, NULL, NULL, NULL, NULL, NULL, 'free', 'user', 'mail_system', 'active', 'active', ?, ?, NULL
+        WHERE NOT EXISTS (SELECT 1 FROM mail_accounts WHERE mail_address = ?)`,
     )
-      .bind(id, assertion.email, assertion.name, now, now)
+      .bind(id, assertion.email, assertion.name, now, now, assertion.email)
       .run();
-    await insertDefaultServices(env.DB, id, now);
     user = await getUserById(env.DB, id);
+    if (!user) throw new ApiError("FORBIDDEN", "Mailbox ownership changed. Sign in again.", 403);
+    await insertDefaultServices(env.DB, id, now);
   } else {
     await env.DB.prepare(
       `UPDATE users

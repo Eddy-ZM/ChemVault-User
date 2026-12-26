@@ -9,7 +9,7 @@ import {
   type AdminAccess,
 } from "./adminAccess";
 import { qtmPermission } from "./accessPolicy";
-import { pageCatalog, serviceCatalog } from "./permissionCatalog";
+import { codexAccessPermission, pageCatalog, serviceCatalog } from "./permissionCatalog";
 import { isMailRoleManagedPermissionKey, makeAuditDetails, requireAdmin } from "./permissions";
 import { ApiError, handleApi, readJson } from "./responses";
 import { randomId } from "./security";
@@ -58,7 +58,7 @@ function parseEntries(collection: AccessEndpoint, input: unknown, known: Set<str
 }
 
 // Legacy clients replace a collection. Only remove omitted entries that the
-// client could manage. Never "replace" Mail, orphaned keys or the workspace override.
+// client could manage. Never "replace" Mail, orphaned keys or separate sign-in grants.
 function changesFor(
   collection: AccessEndpoint,
   current: Map<string, string>,
@@ -68,7 +68,7 @@ function changesFor(
 ): Change[] {
   if (replace) {
     for (const key of current.keys()) {
-      if (key !== qtmPermission && known.has(key) && !entries.has(key)) entries.set(key, "inherit");
+      if (key !== codexAccessPermission && key !== qtmPermission && known.has(key) && !entries.has(key)) entries.set(key, "inherit");
     }
   }
   const changes: Change[] = [];
@@ -80,7 +80,7 @@ function changesFor(
 }
 
 async function parseChanges(state: AdminAccess, input: unknown) {
-  const { row, snapshot, endpoint, definitions, canManageQtm } = state;
+  const { row, snapshot, endpoint, definitions, canManageSaml, canManageQtm, samlMailbox } = state;
   const payload = object(input);
   if (payload.mode !== undefined && payload.mode !== "delta") invalid("Unknown access update mode.");
   const delta = payload.mode === "delta";
@@ -95,6 +95,8 @@ async function parseChanges(state: AdminAccess, input: unknown) {
   }
   if (payload.qtmOnly !== undefined && typeof payload.qtmOnly !== "boolean") invalid("qtmOnly must be a boolean.");
   if (payload.qtmOnly && endpoint !== "permissions") invalid("Use the permission editor to change QTM Workspace access.");
+  if (payload.samlOnly !== undefined && typeof payload.samlOnly !== "boolean") invalid("samlOnly must be a boolean.");
+  if (payload.samlOnly && endpoint !== "permissions") invalid("Use the permission editor to change OpenAI sign-in.");
   if (payload.userId !== undefined && payload.userId !== row.id) throw accessConflict();
 
   const permissionKeys = new Set(definitions.map(({ key }) => key));
@@ -107,23 +109,49 @@ async function parseChanges(state: AdminAccess, input: unknown) {
 
   // Never let legacy replace-all forms or bulk page edits modify the
   // personal workspace, even if they include its key in their request.
-  const onlySignIn = permissions.has(qtmPermission);
-  if (onlySignIn && !canManageQtm) throw new ApiError("FORBIDDEN", "Only the designated account can change QTM Workspace access.", 403);
-  if (onlySignIn !== (payload.qtmOnly === true) || (onlySignIn && (
-    !delta || permissions.size !== 1 || pages?.size || payload.userId !== row.id
+  const qtmOnly = permissions.has(qtmPermission);
+  if (qtmOnly && !canManageQtm) throw new ApiError("FORBIDDEN", "Only the designated account can change QTM Workspace access.", 403);
+  if (qtmOnly !== (payload.qtmOnly === true) || (qtmOnly && (
+    payload.samlOnly || !delta || permissions.size !== 1 || pages?.size || payload.userId !== row.id
   ))) invalid("Review QTM Workspace access separately and save it on its own.");
 
-  const domain: AccessDomain = onlySignIn ? "qtm" : endpoint;
+  // Old all-definitions forms may echo an untouched SSO entry. The combined
+  // form sends expectedSamlMailbox (possibly null on revocation) only when
+  // the operator actually edited sign-in. Don't replay a stale mixed grant.
+  if (!delta && !payload.samlOnly && permissions.has(codexAccessPermission)) {
+    const inherited = permissions.get(codexAccessPermission) === "inherit";
+    const mixed = permissions.size > 1 || !!pages?.size;
+    if (inherited && mixed) {
+      permissions.delete(codexAccessPermission);
+    } else if (mixed && !Object.hasOwn(payload, "expectedSamlMailbox")) {
+      const existing = snapshot.userPermissions.find(({ key }) => key === codexAccessPermission);
+      if (existing?.effect !== permissions.get(codexAccessPermission)) invalid("Review and save OpenAI sign-in separately.");
+      permissions.delete(codexAccessPermission);
+    }
+  }
+  const saml = permissions.get(codexAccessPermission);
+  const onlySignIn = !!saml && permissions.size === 1 && !pages?.size;
+  if (payload.samlOnly && !onlySignIn) invalid("Send only the OpenAI permission for this change.");
+  if (delta && saml && !payload.samlOnly) invalid("Review and save OpenAI sign-in separately.");
+  if (saml && !canManageSaml) throw new ApiError("FORBIDDEN", "An administrator must manage OpenAI sign-in.", 403);
+
+  const domain: AccessDomain = qtmOnly ? "qtm" : onlySignIn ? "saml" : endpoint;
   if (delta && typeof payload.expectedRevision !== "string") invalid("An access revision is required for this change.");
   if (delta && payload.expectedRevision !== await accessRevision(row, domain)) throw accessConflict();
+  if (saml === "allow") {
+    if (!samlMailbox) invalid("A single active, verified ChemVault mailbox is required for OpenAI sign-in.");
+    if (payload.expectedSamlMailbox !== samlMailbox) {
+      throw new ApiError("VALIDATION_ERROR", "The verified mailbox changed. Refresh before granting OpenAI access.", 409);
+    }
+  }
 
   const changes: Change[] = [];
-  const replace = !delta && !onlySignIn;
+  const replace = !delta && !onlySignIn && !qtmOnly;
   if (endpoint === "permissions") {
     const current = new Map(snapshot.userPermissions.map(({ key, effect }) => [key, effect]));
     changes.push(...changesFor("permissions", current, permissions, permissionKeys, replace));
   }
-  if (pages && !onlySignIn) {
+  if (pages && !onlySignIn && !qtmOnly) {
     const current = new Map(snapshot.pages.map(({ key, status }) => [key, status]));
     changes.push(...changesFor("pages", current, pages, pageKeys, replace));
   }
@@ -131,18 +159,18 @@ async function parseChanges(state: AdminAccess, input: unknown) {
     const current = new Map(snapshot.services.map(({ key, status }) => [key, status]));
     changes.push(...changesFor("services", current, services, serviceKeys, replace));
   }
-  return { changes, domain };
+  return { changes, domain, legacyCombined: !!saml && !onlySignIn };
 }
 
 async function applyChanges(db: D1Database, request: Request, state: AdminAccess, input: unknown) {
   if (state.restriction) throw new ApiError("FORBIDDEN", state.restriction, 403);
-  const { changes, domain } = await parseChanges(state, input);
+  const { changes, domain, legacyCombined } = await parseChanges(state, input);
   if (!changes.length) return;
 
   const { actor, row, endpoint } = state;
   const now = new Date().toISOString();
   const auditId = randomId("audit");
-  const guard = accessWriteGuard(state, domain);
+  const guard = accessWriteGuard(state, domain, legacyCombined);
   const details = makeAuditDetails({
     result: "success",
     changes: changes.map(({ collection, key, before, after }) => ({ field: `${collections[collection].field}:${key}`, before, after })),

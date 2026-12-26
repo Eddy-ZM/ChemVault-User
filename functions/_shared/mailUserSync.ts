@@ -1,4 +1,4 @@
-import { getUserByEmail, insertDefaultServices, toPublicUser } from "./db";
+import { getUserByEmail, getUserById, insertDefaultServices, publicUserColumns, toPublicUser } from "./db";
 import { toPublicMailAccount, writeAuditLog } from "./permissions";
 import { ApiError } from "./responses";
 import { hashPassword, randomId, timingSafeEqualString } from "./security";
@@ -77,10 +77,64 @@ export function parseMailUserSyncPayload(input: unknown): MailUserSyncPayload {
 
 export async function syncMailUser(env: Env, request: Request, payload: MailUserSyncPayload): Promise<MailUserSyncResult> {
   const now = new Date().toISOString();
-  const existing = await getUserByEmail(env.DB, payload.primaryEmail);
-  const user = existing ? await updateSyncedUser(env, existing, payload, now) : await createSyncedUser(env, payload, now);
-  const mailAccount = await upsertMailAccount(env, user.id, payload, now);
+  const db = env.DB;
+  const account = await db.prepare("SELECT * FROM mail_accounts WHERE mail_address = ? COLLATE NOCASE LIMIT 1")
+    .bind(payload.mailAddress).first<MailAccountRow>();
+  const existing = account ? await getUserById(db, account.user_id) : await getUserByEmail(db, payload.primaryEmail);
+  if (account && !existing) throw syncConflict();
 
+  const userId = existing?.id ?? randomId("user");
+  const guard = ownershipGuard(payload, userId, account);
+  const reuseOwner = account && existing && normalizeEmail(existing.email) !== payload.primaryEmail;
+  let user: UserRow;
+  let mailAccount: MailAccountRow;
+  if (reuseOwner) {
+    // The Mail service uses the mailbox itself as its primary email. An admin
+    // may already have assigned it to a different User Center sign-in address.
+    // This read-only resolution is not proof of ownership for authentication.
+    if (payload.primaryEmail !== payload.mailAddress || account.mail_status !== "active") throw syncConflict();
+    const owner = await db.prepare(`SELECT ${publicUserColumns} FROM users
+      WHERE id = ? AND email = ? AND status = 'active' AND COALESCE(global_status, status) = 'active'
+        AND ${guard.sql}`).bind(userId, existing.email, ...guard.values).first<UserRow>();
+    if (!owner) throw syncConflict();
+    user = owner;
+    mailAccount = account;
+  } else {
+    // Recheck both identities at write time. The mailbox write and the user
+    // write must commit together, including when another request wins a race.
+    const writeUser = existing
+      ? db.prepare(`UPDATE users
+          SET name = CASE WHEN source = 'mail_system' OR name = '' OR name = email THEN ? ELSE name END,
+              updated_at = ?
+          WHERE id = ? AND email = ? AND ${guard.sql} RETURNING ${publicUserColumns}`)
+        .bind(payload.name, now, userId, existing.email, ...guard.values)
+      : db.prepare(`INSERT INTO users (
+          id, email, password_hash, name, role, system_role, source, global_status, status, created_at, updated_at
+        ) SELECT ?, ?, ?, ?, 'free', 'user', 'mail_system', 'active', 'active', ?, ?
+          WHERE ${guard.sql} RETURNING ${publicUserColumns}`)
+        .bind(userId, payload.primaryEmail, await hashPassword(`${randomId("mail_sso")}.${randomId("secret")}`),
+          payload.name, now, now, ...guard.values);
+    const fields = [payload.displayName, payload.mailRole, payload.mailStatus, payload.mailboxQuotaMb,
+      JSON.stringify(payload.aliases)];
+    const writeMailbox = account
+      ? db.prepare(`UPDATE mail_accounts
+          SET mail_display_name = ?, mail_role = ?, mail_status = ?, can_send = 1, can_receive = 1,
+              can_login_mail = 1, mailbox_quota_mb = ?, aliases = ?, updated_at = ?
+          WHERE changes() = 1 AND id = ? AND user_id = ? RETURNING *`)
+        .bind(...fields, now, account.id, userId)
+      : db.prepare(`INSERT INTO mail_accounts (
+          id, user_id, mail_address, mail_display_name, mail_role, mail_status,
+          can_send, can_receive, can_login_mail, mailbox_quota_mb, aliases, created_at, updated_at
+        ) SELECT ?, ?, ?, ?, ?, ?, 1, 1, 1, ?, ?, ?, ? WHERE changes() = 1 RETURNING *`)
+        .bind(randomId("mail"), userId, payload.mailAddress, ...fields, now, now);
+    const [users, accounts] = await db.batch([writeUser, writeMailbox]);
+    if (!users.results.length || !accounts.results.length) throw syncConflict();
+    user = users.results[0] as unknown as UserRow;
+    mailAccount = accounts.results[0] as unknown as MailAccountRow;
+    if (!existing) await insertDefaultServices(db, userId, now);
+  }
+
+  const action = existing ? "updated" : "created";
   await writeAuditLog({
     env,
     request,
@@ -94,137 +148,40 @@ export async function syncMailUser(env: Env, request: Request, payload: MailUser
       sourceUserId: payload.sourceUserId,
       primaryEmail: payload.primaryEmail,
       mailAddress: payload.mailAddress,
-      mailRole: payload.mailRole,
-      mailStatus: payload.mailStatus,
+      mailRole: mailAccount.mail_role,
+      mailStatus: mailAccount.mail_status,
       mailRuntimeAuthority: "mail_role",
-      action: existing ? "updated" : "created",
+      action,
+      reusedOwner: Boolean(reuseOwner),
     },
   });
 
-  return {
-    action: existing ? "updated" : "created",
-    user: toPublicUser(user),
-    mailAccount: toPublicMailAccount(mailAccount),
-  };
+  return { action, user: toPublicUser(user), mailAccount: toPublicMailAccount(mailAccount) };
 }
 
-async function createSyncedUser(env: Env, payload: MailUserSyncPayload, now: string): Promise<UserRow> {
-  const user: UserRow = {
-    id: randomId("user"),
-    email: payload.primaryEmail,
-    password_hash: await hashPassword(`${randomId("mail_sso")}.${randomId("secret")}`),
-    name: payload.name,
-    avatar_url: null,
-    institution: null,
-    field_of_interest: null,
-    bio: null,
-    website: null,
-    role: "free",
-    system_role: "user",
-    source: "mail_system",
-    global_status: "active",
-    status: "active",
-    created_at: now,
-    updated_at: now,
-    last_login_at: null,
-  };
-
-  await env.DB.prepare(
-    `INSERT INTO users (
-      id, email, password_hash, name, avatar_url, institution, field_of_interest,
-      bio, website, role, system_role, source, global_status, status, created_at, updated_at, last_login_at
-    ) VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, 'mail_system', ?, ?, ?, ?, NULL)`,
-  )
-    .bind(user.id, user.email, user.password_hash, user.name, user.role, user.system_role, user.global_status, user.status, now, now)
-    .run();
-  await insertDefaultServices(env.DB, user.id, now);
-  return user;
+function syncConflict() {
+  return new ApiError("VALIDATION_ERROR", "Mail address is already bound to another user.", 409);
 }
 
-async function updateSyncedUser(
-  env: Env,
-  existing: UserRow,
-  payload: MailUserSyncPayload,
-  now: string,
-): Promise<UserRow> {
-  await env.DB.prepare(
-    `UPDATE users
-     SET name = CASE
-        WHEN source = 'mail_system' OR name = '' OR name = email THEN ?
-        ELSE name
-      END,
-      updated_at = ?
-     WHERE id = ?`,
-  )
-    .bind(payload.name, now, existing.id)
-    .run();
-
-  const updated = await env.DB.prepare(`SELECT * FROM users WHERE id = ? LIMIT 1`).bind(existing.id).first<UserRow>();
-  if (!updated) throw new ApiError("INTERNAL_ERROR", "Synced user could not be loaded.", 500);
-  return updated;
-}
-
-async function upsertMailAccount(env: Env, userId: string, payload: MailUserSyncPayload, now: string): Promise<MailAccountRow> {
-  const existing = await env.DB.prepare(`SELECT * FROM mail_accounts WHERE mail_address = ? LIMIT 1`)
-    .bind(payload.mailAddress)
-    .first<MailAccountRow>();
-
-  if (existing && existing.user_id !== userId) {
-    throw new ApiError("VALIDATION_ERROR", "Mail address is already bound to another user.", 409);
-  }
-
-  if (existing) {
-    await env.DB.prepare(
-      `UPDATE mail_accounts
-       SET mail_display_name = ?, mail_role = ?, mail_status = ?, can_send = ?, can_receive = ?,
-        can_login_mail = ?, mailbox_quota_mb = ?, aliases = ?, updated_at = ?
-       WHERE id = ?`,
-    )
-      .bind(
-        payload.displayName,
-        payload.mailRole,
-        payload.mailStatus,
-        1,
-        1,
-        1,
-        payload.mailboxQuotaMb,
-        JSON.stringify(payload.aliases),
-        now,
-        existing.id,
-      )
-      .run();
-    const row = await env.DB.prepare(`SELECT * FROM mail_accounts WHERE id = ? LIMIT 1`).bind(existing.id).first<MailAccountRow>();
-    if (!row) throw new ApiError("INTERNAL_ERROR", "Synced mail account could not be loaded.", 500);
-    return row;
-  }
-
-  const id = randomId("mail");
-  await env.DB.prepare(
-    `INSERT INTO mail_accounts (
-      id, user_id, mail_address, mail_display_name, mail_role, mail_status,
-      can_send, can_receive, can_login_mail, mailbox_quota_mb, aliases, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      id,
-      userId,
-      payload.mailAddress,
-      payload.displayName,
-      payload.mailRole,
-      payload.mailStatus,
-      1,
-      1,
-      1,
-      payload.mailboxQuotaMb,
-      JSON.stringify(payload.aliases),
-      now,
-      now,
-    )
-    .run();
-
-  const row = await env.DB.prepare(`SELECT * FROM mail_accounts WHERE id = ? LIMIT 1`).bind(id).first<MailAccountRow>();
-  if (!row) throw new ApiError("INTERNAL_ERROR", "Synced mail account could not be loaded.", 500);
-  return row;
+function ownershipGuard(payload: MailUserSyncPayload, userId: string, account: MailAccountRow | null) {
+  const { primaryEmail, mailAddress, sourceUserId } = payload;
+  const sql = `NOT EXISTS (
+      SELECT 1 FROM users WHERE email COLLATE NOCASE IN (?, ?) AND id <> ?
+    ) AND NOT EXISTS (
+      SELECT 1 FROM external_identities
+      WHERE provider = 'chemvault_mail' AND (provider_email = ? COLLATE NOCASE OR provider_user_id = ?)
+        AND (user_id <> ? OR provider_email <> ? COLLATE NOCASE OR provider_user_id <> ?)
+    ) AND (SELECT COUNT(*) FROM mail_accounts WHERE mail_address = ? COLLATE NOCASE) = ?
+    ${account ? `AND EXISTS (
+      SELECT 1 FROM mail_accounts WHERE id = ? AND user_id = ? AND mail_address = ? AND updated_at = ?
+    )` : ""}`;
+  const values = [
+    primaryEmail, mailAddress, userId,
+    mailAddress, sourceUserId, userId, mailAddress, sourceUserId,
+    mailAddress, account ? 1 : 0,
+    ...(account ? [account.id, userId, account.mail_address, account.updated_at] : []),
+  ];
+  return { sql, values };
 }
 
 function booleanValue(value: unknown, fallback: boolean): boolean {

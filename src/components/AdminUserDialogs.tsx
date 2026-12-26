@@ -212,7 +212,7 @@ export function EditUserDialog({ actor, target, onClose, onSaved }: TargetProps)
         {patch.status && patch.status !== "active" && <p>All sessions will end and sign-in will be blocked.</p>}
         {(patch.role || patch.systemRole) && draft.role === "admin" &&
           <p>The Admin account role grants administration access regardless of System role.</p>}
-        {(patch.role || patch.systemRole) && <p>The Mail role will remain unchanged.</p>}
+        {(patch.role || patch.systemRole) && <p>OpenAI Codex SSO and the Mail role will remain unchanged.</p>}
       </div>}
     </div>
   </Modal>;
@@ -260,6 +260,7 @@ export function AddUserDialog({ actor, onClose, onSaved }: DialogProps) {
         <p>Status <strong>{roleLabel(form.status)}</strong></p>
         {form.assignMailbox && <p>Mailbox <strong>{form.mailbox.mailAddress} · {form.mailbox.mailboxQuotaMb} MB</strong></p>}
         {form.role === "admin" && <p>The Admin account role grants administration access regardless of System role.</p>}
+        <p>OpenAI Codex SSO requires a separate explicit grant.</p>
       </div> : <>
         <fieldset disabled={saving}>
           <legend>Identity</legend>

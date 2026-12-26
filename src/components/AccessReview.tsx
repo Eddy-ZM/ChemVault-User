@@ -4,7 +4,7 @@ import { qtmPermission, evaluateAccessPath } from "../../functions/_shared/acces
 import { getPermissionDisplay } from "../lib/permissionDisplay";
 import { apiRequest, ApiClientError } from "../lib/api";
 import {
-  accessPayload, affectedPages, initialAccess, optionalDependencies, previewAccess,
+  accessPayload, affectedPages, codexAccessPermission, initialAccess, optionalDependencies, previewAccess,
   describeDecision, resultLabel, serviceName, stageChanges,
   type AccessChange, type AccessEditor, type AccessInput, type AccessSnapshot,
 } from "../lib/adminAccess";
@@ -29,6 +29,7 @@ export function useAccessEditor(editor: AccessEditor) {
   const preview = useMemo(() => previewAccess(access, changes), [access, changes]);
   const draft = useMemo(() => initialAccess(preview), [preview]);
   const qtm = changes.some(({ key }) => key === qtmPermission);
+  const saml = changes.some(({ key }) => key === codexAccessPermission);
   const locked = busy || !access.canManageAccess || Boolean(failure);
   useUnsavedChanges(changes.length > 0, busy);
 
@@ -122,7 +123,7 @@ export function useAccessEditor(editor: AccessEditor) {
   }
 
   return {
-    editor, access, preview, draft, search, changes, stage, locked, qtm, busy, failure, refresh, latest, adopt,
+    editor, access, preview, draft, search, changes, stage, locked, qtm, saml, busy, failure, refresh, latest, adopt,
     review, setReview, reset, save, closeLatest: () => setLatest(null),
   };
 }
@@ -159,7 +160,7 @@ export function AccessWarning({ model }: { model: Editor }) {
 }
 
 export function AccessReview({ model }: { model: Editor }) {
-  const { access, preview, changes, busy, latest, qtm, review, setReview } = model;
+  const { access, preview, changes, busy, latest, qtm, saml, review, setReview } = model;
   const { detail: { user } } = useManagedUser();
   const dependencies = model.editor === "permissions" ? optionalDependencies(access, changes) : [];
   const blockedServices = new Set(changes.filter((change) => change.domain === "pages" && change.value === "active")
@@ -168,9 +169,10 @@ export function AccessReview({ model }: { model: Editor }) {
     .map((decision) => serviceName(access, decision.serviceKey!)));
   const affected = review ? affectedPages(access, preview) : [];
   const current = latest ? initialAccess(latest.access) : null;
+  const mailboxChanged = saml && latest && latest.access.samlMailbox !== access.samlMailbox;
   const identityChanged = latest && (latest.detail.user.email !== user.email || latest.detail.user.name !== user.name ||
     latest.detail.user.role !== user.role || latest.detail.user.systemRole !== user.systemRole);
-  const canKeep = latest?.access.canManageAccess && !identityChanged && (!qtm || latest.access.canManageQtm) &&
+  const canKeep = latest?.access.canManageAccess && !identityChanged && !mailboxChanged && (!qtm || latest.access.canManageQtm) && (!saml || latest.access.canManageSaml) &&
     changes.every(({ domain, key }) => current && Object.prototype.hasOwnProperty.call(current[domain], key));
   const target = user.name + " · " + user.email;
   const enablesUserApi = changes.some(({ key, value }) => key === "admin:users:view" && value === "allow");
@@ -178,12 +180,12 @@ export function AccessReview({ model }: { model: Editor }) {
     (before === "allow" || before === "active") && (value !== before) &&
     (domain === "services" || key.startsWith("service:") || key.includes("admin")));
   const elevated = changes.some(({ key, value }) =>
-    (value === "allow" || value === "active") && (key.includes("admin") || key === qtmPermission));
+    (value === "allow" || value === "active") && (key.includes("admin") || key === codexAccessPermission));
   return (
     <>
       <SaveBar dirtyCount={changes.length} onReset={model.reset} onSave={() => setReview(true)} saving={busy}
         disabled={model.locked} saveLabel="Review changes" />
-      <Modal open={review} size="md" title={qtm ? "Review QTM Workspace access" : "Review access changes"} description={target}
+      <Modal open={review} size="md" title={qtm ? "Review QTM Workspace access" : saml ? "Review OpenAI Codex SSO" : "Review access changes"} description={target}
         onClose={() => { if (!busy) setReview(false); }}
         footer={<>
           <button type="button" className="secondary-button" disabled={busy} onClick={() => setReview(false)}>Cancel</button>
@@ -193,7 +195,8 @@ export function AccessReview({ model }: { model: Editor }) {
         </>}>
         <div className="access-review admin-ui">
           {qtm && <p className="admin-notice">This changes access to your personal QTM workspace only. You can return to User Center to turn it back on.</p>}
-          {elevated && !qtm && <p className="admin-notice"><AlertTriangle size={17} /> Administrative rules are changing. Console entry still requires an admin role.</p>}
+          {saml && <p className="admin-notice">Verified mailbox · {access.samlMailbox || "Unavailable"}. This only changes the individual sign-in grant. OpenAI decides workspace membership.</p>}
+          {elevated && !saml && <p className="admin-notice"><AlertTriangle size={17} /> Administrative rules are changing. Console entry still requires an admin role.</p>}
           {enablesUserApi && <p className="admin-notice">View Users can give access to administrative user data through the API, even without console entry.</p>}
           {revoking && !qtm && <p className="admin-notice">Removing a service or administrative grant may interrupt existing access. Check the affected pages below.</p>}
           {dependencies.map((service) => {
@@ -230,7 +233,7 @@ export function AccessReview({ model }: { model: Editor }) {
                   </p>)}
                 </details>}
               </li>)}</ul>
-          </> : !qtm && <p>No change to effective page access. Check service or account restrictions if access is still blocked.</p>}
+          </> : !qtm && !saml && <p>No change to effective page access. Check service or account restrictions if access is still blocked.</p>}
           <p className="admin-muted">Only these direct changes will be saved. Inherit removes an override and applies the current access rules.</p>
         </div>
       </Modal>
@@ -243,7 +246,7 @@ export function AccessReview({ model }: { model: Editor }) {
         {latest && current && <div className="access-review admin-ui">
           {identityChanged && <p className="admin-notice">Account details changed. The current account is {latest.detail.user.name} · {latest.detail.user.email} · {latest.detail.user.role} · {latest.detail.user.systemRole}. Discard the draft and check the target again.</p>}
           {changes.some((change) => change.dependency) && <p>Optional service grants will be removed. Review dependencies again after loading the latest settings.</p>}
-          <p>{identityChanged ? "Your previous changes have not been reapplied."
+          <p>{identityChanged ? "Your previous changes have not been reapplied." : mailboxChanged ? "The verified mailbox changed. Discard this draft and check the new mailbox before granting sign-in."
             : !canKeep ? "Your editing access or the catalog changed. Discard this draft to reload."
             : "Compare the current settings with your draft. Keeping edits does not save anything."}</p>
           <ul className="change-list">{changes.map((change) =>

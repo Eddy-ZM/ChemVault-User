@@ -5,7 +5,7 @@ import { AccessReview, AccessWarning, useAccessEditor } from "../components/Acce
 import { EffectiveResult, matchesDecision, ResultBadge, useAccessFilter, type AccessFilter } from "../components/EffectiveAccess";
 import { useManagedUser } from "../components/ManagedUser";
 import { getPermissionDisplay } from "../lib/permissionDisplay";
-import { levelInputs, permissionRows, reasons, resultLabel, serviceName, describeDecision,
+import { codexAccessPermission, levelInputs, permissionRows, reasons, resultLabel, serviceName, describeDecision,
   type LocalEffect, type PagePermissionLevel } from "../lib/adminAccess";
 import { qtmPermission, evaluateAccessPath } from "../../functions/_shared/accessPolicy";
 
@@ -22,13 +22,15 @@ type Model = ReturnType<typeof useAccessEditor>;
 
 export function UserPermissionEditor() {
   const model = useAccessEditor("permissions");
-  const { access, preview, changes, stage, qtm, locked } = model;
+  const { access, preview, changes, stage, qtm, saml, locked } = model;
   const [bulk, setBulk] = useState<"denied" | "inherit" | "">("");
   const rows = useMemo(() => permissionRows(access, preview, changes), [access, preview, changes]);
   const { controls, visible, needle, focused, filter } = useAccessFilter(rows, "groups", true, model.search);
   const privileged = ["owner", "super_admin"].includes(access.systemRole);
   const matchedPages = visible.filter((row) => row.path && !operationMatch(row, needle));
   const hasQtm = access.definitions.some(({ key }) => key === qtmPermission);
+
+  const hasSso = access.definitions.some(({ key }) => key === codexAccessPermission);
 
   return (
     <>
@@ -38,13 +40,14 @@ export function UserPermissionEditor() {
         </div>
       </div>
       <AccessWarning model={model} />
-      {privileged && <p className="admin-notice">Owner and super admin access overrides ordinary rules. QTM Workspace and Representative Mail have separate rules.</p>}
+      {privileged && <p className="admin-notice">Owner and super admin access overrides ordinary rules. QTM Workspace, OpenAI sign-in and Representative Mail have separate rules.</p>}
       {hasQtm && <WorkspaceGrant model={model} />}
+      {hasSso && <SignInGrant model={model} />}
       <div className="admin-panel access-table">
         {controls}
         {visible.length > 0 && <div className="access-batch">
           <h3>Effective access · policy</h3>
-          {matchedPages.length > 1 && !privileged && !locked && !qtm && <div>
+          {matchedPages.length > 1 && !privileged && !locked && !qtm && !saml && <div>
             <select aria-label="Bulk page rule" value={bulk} onChange={(event) => setBulk(event.target.value as typeof bulk)}>
               <option value="">Page + actions</option>
               <option value="denied">Deny access</option>
@@ -57,7 +60,7 @@ export function UserPermissionEditor() {
           </div>}
         </div>}
         {visible.map((row) => <PermissionRow key={row.key} row={row} model={model} needle={needle} filter={filter} initiallyOpen={row.key === focused}
-          readOnly={locked || qtm || (privileged && row.key !== "representative_mail")} />)}
+          readOnly={locked || qtm || saml || (privileged && row.key !== "representative_mail")} />)}
       </div>
       <AccessReview model={model} />
     </>
@@ -99,6 +102,43 @@ function WorkspaceGrant({ model }: { model: Model }) {
         </button>
       </div>
       {qtm && <small className="workspace-note">Save or reset this change before editing other permissions.</small>}
+    </div>
+  );
+}
+
+function SignInGrant({ model }: { model: Model }) {
+  const { access, preview, draft, locked, changes, saml, stage } = model;
+  const direct = draft.permissions[codexAccessPermission];
+  const allowed = direct === "allow";
+  const occupied = !saml && changes.length > 0;
+  const disabled = locked || !access.canManageSaml || occupied || (!allowed && !access.samlMailbox);
+  const outcome = evaluateAccessPath(preview, { permission: codexAccessPermission });
+  return (
+    <div className="admin-panel workspace-access">
+      <ShieldCheck size={20} aria-hidden="true" />
+      <div>
+        <h3>OpenAI Codex SSO {saml && <span className="preview-label">Preview</span>}</h3>
+        <div className="grant-note">{direct === "inherit" ? "No individual grant" : allowed ? "Direct allow" : "Direct deny"}
+          {direct !== "inherit" && access.canManageSaml && !saml && <button className="admin-link remove-rule" type="button"
+            disabled={locked || occupied} onClick={() => stage([{ domain: "permissions", key: codexAccessPermission, value: "inherit" }])}>
+            Remove direct rule
+          </button>}
+        </div>
+        <p id="codex-access-policy">{!access.canManageSaml ? "Only an authorized administrator can change this grant."
+          : occupied ? "Save or reset other changes to edit sign-in separately."
+          : access.samlMailbox ? access.samlMailbox + " · OpenAI controls workspace membership."
+          : "Sign-in needs an active account and one verified ChemVault mailbox."}</p>
+      </div>
+      <div className="workspace-toggle">
+        <ResultBadge decision={outcome} />
+        <button type="button" role="switch" aria-label="Allow OpenAI Codex SSO" aria-describedby="codex-access-policy"
+          aria-checked={allowed} disabled={disabled} className="access-switch"
+          onClick={() => {
+            const saved = access.permissions.find(({ key }) => key === codexAccessPermission)?.effect ?? "inherit";
+            stage([{ domain: "permissions", key: codexAccessPermission, value: saml ? saved : allowed ? "deny" : "allow" }]);
+          }}><span /></button>
+      </div>
+      {saml && <small className="workspace-note">Save or reset this sign-in change before editing ordinary permissions.</small>}
     </div>
   );
 }

@@ -14,6 +14,13 @@ export interface Env {
   COOKIE_NAME?: string;
   COOKIE_DOMAIN?: string;
   JWT_SECRET?: string;
+  SAML_OPENAI_ENABLED?: string;
+  SAML_OPENAI_ACS_URL?: string;
+  SAML_OPENAI_SP_ENTITY_ID?: string;
+  SAML_OPENAI_SP_CERTIFICATE?: string;
+  SAML_OPENAI_EMAIL_ATTRIBUTE?: string;
+  SAML_IDP_CERTIFICATE?: string;
+  SAML_IDP_PRIVATE_KEY?: string;
   MAIL_SYSTEM_SYNC_SECRET?: string;
   MAIL_SYSTEM_SSO_SECRET?: string;
   MAIL_SYSTEM_SSO_URL?: string;

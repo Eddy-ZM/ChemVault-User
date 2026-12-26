@@ -179,6 +179,14 @@ export function getPermissionDisplay(permission: PermissionDefinition): Permissi
   const actionName = toActionName(extra ? `${action}_${extra}` : action);
   const description = cleanDescription(permission);
 
+  if (permission.key === "codex.access") {
+    return {
+      title: "OpenAI Codex SSO",
+      summary: description || "Requires a separate grant and a single verified ChemVault mailbox. OpenAI controls workspace membership.",
+      categoryLabel: category.label,
+      categoryDescription: category.description,
+    };
+  }
   if (permission.key === qtmPermission) {
     return {
       title: "QTM Workspace",

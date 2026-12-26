@@ -1,6 +1,8 @@
 {
-  "version": "2.3.1",
+  "version": "3.0.0",
   "source": "chemvault/design",
-  "sourceCommit": "8510534d89d2fcc513104d9c57587809c67ab9dc",
-  "sha256": "977dc116f09e68bfb981b0f766843b9fd2a4e15feb001865797b9f8daba07e35"
+  "sourceCommit": "0862cc6f60163f1008b4a93e0dbccc4f1ac32c4f",
+  "sha256": "6f3b7ff2d160a0ccf9904cd618173357c41eea47b5219f6b3a01222bdb45b481",
+  "upstreamSha256": "598ad8dfac176fb30c57f27af5eb1ffd2e5336d6c14b4c270e8260f536f9659e",
+  "variant": "User Center with the existing ChemVault mark"
 }

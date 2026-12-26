@@ -63,6 +63,7 @@ export const qtmPermission = "service:qtm:access" as const;
 const representativeService = "uom-su-mail-system";
 const representativeEntry = "service:uom-su-mail-system:access";
 const representativeFeatures = "feature:uom-su-mail-system:full_access";
+const workspaceSignIn = "codex.access";
 
 interface Grant {
   key: string;
@@ -103,8 +104,8 @@ export function decidePermission(rules: AccessRules, key: string): AccessDecisio
   }
   const representative = key === representativeEntry || key === representativeFeatures;
   const privileged = privilegedDecision(rules.systemRole);
-  // Representative Mail never follows implicit owner or role grants.
-  if (privileged && !representative) return privileged;
+  // SSO and Representative Mail never follow implicit owner or role grants.
+  if (privileged && !representative && key !== workspaceSignIn) return privileged;
 
   const direct = (effect: Grant["effect"]) => rules.userPermissions.some((g) => g.key === key && g.effect === effect);
   const role = (effect: Grant["effect"]) => rules.rolePermissions.some((g) => g.key === key && g.effect === effect);
@@ -116,7 +117,7 @@ export function decidePermission(rules: AccessRules, key: string): AccessDecisio
   if (key === representativeEntry && rules.bootstrapPermissions.includes(key)) {
     return { allowed: true, reason: "allowed_by_bootstrap_identity" };
   }
-  if (!representative && role("allow")) {
+  if (!representative && key !== workspaceSignIn && role("allow")) {
     return { allowed: true, reason: "allowed_by_role_permission" };
   }
   return { allowed: false, reason: "missing_permission" };
@@ -151,6 +152,7 @@ export interface AccessPathData {
   status: string;
   globalStatus: string;
   systemRole: string;
+  samlMailbox: string | null;
   bootstrapPermissions: readonly string[];
   rolePermissions: readonly Grant[];
   permissions: readonly Grant[];
@@ -161,8 +163,8 @@ export interface AccessPathData {
 
 export interface AccessPathDecision {
   allowed: boolean | null;
-  reason: AccessReason | "external_authority";
-  blockedBy: "account" | "service" | "page" | "permission" | "external" | null;
+  reason: AccessReason | "mailbox_required" | "external_authority";
+  blockedBy: "account" | "service" | "page" | "permission" | "mailbox" | "external" | null;
   serviceKey?: string;
   service?: AccessDecision;
   page?: AccessDecision;
@@ -203,6 +205,9 @@ export function evaluateAccessPath(
   if (service && !service.allowed) return { ...gates, ...service, blockedBy: "service" };
   if (page && !page.allowed) return { ...gates, ...page, blockedBy: "page" };
   if (permission && !permission.allowed) return { ...gates, ...permission, blockedBy: "permission" };
+  if (operation === workspaceSignIn && !data.samlMailbox) {
+    return { ...gates, allowed: false, reason: "mailbox_required", blockedBy: "mailbox" };
+  }
   const result = permission || page || service;
   return result
     ? { ...gates, ...result, blockedBy: null }

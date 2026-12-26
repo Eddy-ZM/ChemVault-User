@@ -1,7 +1,7 @@
 import { loadUserMailAccount } from "./permissions";
 import { verifyPassword } from "./security";
 import type { Env, UserRow } from "./types";
-import { verifyExternalPassword, verifyMailSystemPassword } from "./externalAuth";
+import { findUserByMailIdentity, verifyExternalPassword, verifyMailSystemPassword } from "./externalAuth";
 import { normalizeEmail } from "./validators";
 
 export async function verifyAccountPassword(
@@ -19,7 +19,10 @@ export async function verifyAccountPassword(
 
   for (const email of candidates) {
     const mailAuth = await verifyMailSystemPassword(env, email, password, fetcher);
-    if (mailAuth) return true;
+    if (!mailAuth?.canLoginMail || mailAuth.mailStatus !== "active" ||
+        mailAuth.email !== email || mailAuth.mailAddress !== email) continue;
+    const linked = await findUserByMailIdentity(env.DB, email, mailAuth.mailUserId, user.id);
+    if (linked?.id === user.id) return true;
   }
 
   return false;

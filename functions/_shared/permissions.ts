@@ -1,3 +1,4 @@
+import { codexAccessPermission } from "./permissionCatalog";
 import {
   decidePage,
   qtmPermission,
@@ -130,7 +131,7 @@ export function effectivePermissionKeys(
   if (isInactiveUser(user)) return [];
   const rules = accessRules(user, snapshot);
   const candidates = isSuperUser(user) ? definitions : [...snapshot.rolePermissions, ...snapshot.userPermissions];
-  const keys = new Set([...candidates.map(({ key }) => key), ...uomMailSystemPermissions, qtmPermission]);
+  const keys = new Set([...candidates.map(({ key }) => key), ...uomMailSystemPermissions, qtmPermission, codexAccessPermission]);
   return [...keys].filter((key) => decidePermission(rules, key).allowed).sort();
 }
 

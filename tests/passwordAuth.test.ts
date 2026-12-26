@@ -34,7 +34,7 @@ describe("account password verification", () => {
   it("falls back to the linked ChemVault Mail account password", async () => {
     const user = { ...baseUser, password_hash: await hashPassword("other-password") };
     const env = {
-      DB: mailAccountDb("zikun.wang@chemvault.science"),
+      DB: mailAccountDb("fixture-owner@chemvault.science"),
       MAIL_SYSTEM_SSO_SECRET: "shared-secret",
       MAIL_SYSTEM_SSO_URL: "https://mail.chemvault.science/api/sso/chemvault-user/authorize",
     } as Env;
@@ -42,15 +42,15 @@ describe("account password verification", () => {
     const fetcher = async (url: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body || "{}")) as { email?: string };
       calls.push(body.email || "");
-      if (body.email !== "zikun.wang@chemvault.science") {
+      if (body.email !== "fixture-owner@chemvault.science") {
         return new Response(JSON.stringify({ code: 401, message: "Invalid email or password." }), { status: 401 });
       }
       return new Response(
         JSON.stringify({
           code: 200,
           data: {
-            email: "zikun.wang@chemvault.science",
-            name: "zikun.wang",
+            email: "fixture-owner@chemvault.science",
+            name: "fixture-owner",
             mailUserId: "14",
             mailRole: "mailbox_super",
             mailStatus: "active",
@@ -61,7 +61,7 @@ describe("account password verification", () => {
     };
 
     await expect(verifyAccountPassword(env, user, "mail-password", fetcher)).resolves.toBe(true);
-    expect(calls).toEqual(["main@example.com", "zikun.wang@chemvault.science"]);
+    expect(calls).toEqual(["main@example.com", "fixture-owner@chemvault.science"]);
   });
 });
 
@@ -79,7 +79,11 @@ function mailAccountDb(mailAddress: string): D1Database {
       return {
         bind() {
           return {
+            async all() {
+              return { results: [] };
+            },
             async first() {
+              if (sql.includes("FROM users WHERE id")) return baseUser;
               if (sql.includes("FROM external_identities")) return null;
               if (sql.includes("FROM mail_accounts")) {
                 return {

@@ -1,5 +1,6 @@
 name = "chemvault-user"
 compatibility_date = "2026-06-23"
+compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "dist"
 
 [[d1_databases]]
@@ -12,6 +13,8 @@ binding = "AVATARS"
 bucket_name = "chemvault-user-avatars"
 
 [vars]
+# OpenAI SAML parameters and IdP signing material are configured only on
+# the production User project. Do not copy these values into this file.
 COOKIE_NAME = "chemvault_session"
 COOKIE_DOMAIN = ".chemvault.science"
 NODE_ENV = "production"

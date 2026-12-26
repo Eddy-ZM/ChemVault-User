@@ -7,7 +7,7 @@ a:active,button:active,button[aria-expanded=true]{background:var(--cv-selected)}
 a:focus-visible,button:focus-visible{outline:2px solid var(--cv-focus);outline-offset:-2px}
 .logo{font-size:18px;letter-spacing:-.04em;padding-inline:0 4px}
 .logo:hover{background:transparent}
-img{width:26px;height:28px;display:block}
+img{width:26px;height:28px;display:block;object-fit:contain}
 svg{width:20px;height:20px;display:block;flex:none}
 svg.small{width:16px;height:16px}
 .divider{height:20px;width:1px;background:var(--cv-line);margin:0 6px 0 12px}
@@ -25,8 +25,9 @@ h3{font-size:13px;color:var(--cv-muted);margin:0 8px 4px}
 #languages a{color:var(--cv-primary);white-space:normal;overflow-wrap:anywhere}
 #languages .language-destination{display:flex;justify-content:flex-start;margin:4px 0;border-bottom:var(--cv-rule);padding-block:8px;text-decoration:underline;text-underline-offset:.2em}
 nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px;padding:16px 12px}
-nav a{display:grid;grid-template-columns:minmax(0,1fr) auto;justify-content:start;justify-items:start;gap:1px 4px;padding-block:6px;white-space:normal;overflow-wrap:anywhere}
-nav a .task{grid-row:2;grid-column:1/-1;color:var(--cv-muted);font-weight:400;font-size:13px}
+nav a{display:grid;grid-template-columns:28px minmax(0,1fr) auto;justify-content:start;justify-items:start;gap:1px 8px;padding-block:7px;white-space:normal;overflow-wrap:anywhere}
+nav a img{width:28px;height:28px;grid-row:1/3;align-self:center}
+nav a .task{grid-row:2;grid-column:2/-1;color:var(--cv-muted);font-weight:400;font-size:13px}
 nav a[aria-current]{color:var(--cv-primary);background:var(--cv-selected);font-weight:600}
 nav a[aria-current] svg{margin-left:auto}
 .molecular-tools{border-top:var(--cv-rule);padding:14px 12px 10px}
@@ -45,7 +46,7 @@ nav a[aria-current] svg{margin-left:auto}
 @media(max-width:480px){
   header{padding:4px 4px 4px 14px}
   h2{font-size:15px}
-  nav{gap:12px 4px;padding:12px 6px}
+  nav{grid-template-columns:1fr;gap:12px;padding:12px 6px}
   nav a{padding-inline:6px;gap:4px}
   h3{margin-inline:6px}
   .molecular-tools{padding:12px 6px 8px}
