@@ -1,0 +1,63 @@
+/* Loaded only by the two navigation elements. Variables inherit from the document. */
+:host{font:400 14px/1.4 var(--cv-font);color:var(--cv-text);text-align:start;letter-spacing:normal;text-transform:none}
+*{box-sizing:border-box}
+a,button{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;border:0;border-radius:var(--cv-radius);padding:0 8px;color:inherit;background:transparent;cursor:pointer;font:inherit;font-weight:600;text-decoration:none;white-space:nowrap}
+a:hover,button:hover{background:var(--cv-subtle);color:var(--cv-primary)}
+a:active,button:active,button[aria-expanded=true]{background:var(--cv-selected)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--cv-focus);outline-offset:-2px}
+.logo{font-size:18px;letter-spacing:-.04em;padding-inline:0 4px}
+.logo:hover{background:transparent}
+img{width:26px;height:28px;display:block}
+svg{width:20px;height:20px;display:block;flex:none}
+svg.small{width:16px;height:16px}
+.divider{height:20px;width:1px;background:var(--cv-line);margin:0 6px 0 12px}
+.switch{gap:6px;padding-inline:8px;min-width:44px}
+.tool{width:44px}
+dialog{background:var(--cv-surface);color:var(--cv-text);border:var(--cv-rule);border-radius:var(--cv-popup);padding:0;box-shadow:var(--cv-shadow);max-height:calc(100dvh - 32px);width:min(592px,100% - 24px);margin:auto;overscroll-behavior:contain;scroll-padding-top:64px}
+dialog::backdrop{background:var(--cv-backdrop)}
+header{display:flex;align-items:center;justify-content:space-between;padding:6px 8px 6px 20px;border-bottom:var(--cv-rule);background:var(--cv-surface);position:sticky;top:0;z-index:1}
+h2,h3{font:inherit;font-weight:600;margin:0}
+h2{font-size:17px}
+h3{font-size:13px;color:var(--cv-muted);margin:0 8px 4px}
+.language-toggle{margin-left:auto;color:var(--cv-primary);font-size:13px}
+#languages{padding:12px 12px 0;border-bottom:var(--cv-rule);background:var(--cv-bg)}
+#languages p{font-size:13px;line-height:1.55;color:var(--cv-muted);margin:0 8px}
+#languages a{color:var(--cv-primary);white-space:normal;overflow-wrap:anywhere}
+#languages .language-destination{display:flex;justify-content:flex-start;margin:4px 0;border-bottom:var(--cv-rule);padding-block:8px;text-decoration:underline;text-underline-offset:.2em}
+nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px;padding:16px 12px}
+nav a{display:grid;grid-template-columns:minmax(0,1fr) auto;justify-content:start;justify-items:start;gap:1px 4px;padding-block:6px;white-space:normal;overflow-wrap:anywhere}
+nav a .task{grid-row:2;grid-column:1/-1;color:var(--cv-muted);font-weight:400;font-size:13px}
+nav a[aria-current]{color:var(--cv-primary);background:var(--cv-selected);font-weight:600}
+nav a[aria-current] svg{margin-left:auto}
+.molecular-tools{border-top:var(--cv-rule);padding:14px 12px 10px}
+.molecular-tools a{display:grid;grid-template-columns:44% 1fr;gap:12px;white-space:normal;font-weight:400;padding-block:6px;color:var(--cv-muted);font-size:13px}
+.molecular-tools strong{font-size:14px;font-weight:600;color:var(--cv-primary)}
+.molecular-tools a:hover strong{text-decoration:underline}
+@media(max-width:800px){
+  :host(:not([site=main])) .logo span,:host([site=main]) .switch span,:host([site=main]) .switch svg.small:last-child{display:none}
+  .divider{margin-inline:4px}
+  .logo{font-size:16px;gap:6px}
+  img{width:24px;height:26px}
+  :host(:not([site=main])) .logo{position:relative}
+  :host(:not([site=main])) .logo::before{content:"";position:absolute;inset:0 -4px 0 -10px}
+  .switch{padding-inline:6px;gap:4px}
+}
+@media(max-width:480px){
+  header{padding:4px 4px 4px 14px}
+  h2{font-size:15px}
+  nav{gap:12px 4px;padding:12px 6px}
+  nav a{padding-inline:6px;gap:4px}
+  h3{margin-inline:6px}
+  .molecular-tools{padding:12px 6px 8px}
+  .molecular-tools a{grid-template-columns:1fr;gap:3px;padding:8px 6px;line-height:1.45}
+  .divider{margin-inline:2px}
+  :host([site=main]) .divider{display:none}
+}
+@media(max-width:360px){
+  .language-toggle{padding-inline:4px}
+  header{flex-wrap:wrap}
+  nav a,h3{font-size:13px}
+  :host([site=main]) .logo span{display:none}
+  .switch{padding-inline:4px}
+}
+@media(forced-colors:active){nav a[aria-current]{outline:2px solid Highlight}}

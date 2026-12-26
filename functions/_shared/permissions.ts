@@ -1,3 +1,15 @@
+import {
+  decidePage,
+  qtmPermission,
+  decidePermission,
+  decideService,
+  hasConsoleRole,
+  isMailRoleManagedPermissionKey,
+  isMailRoleManagedServiceKey,
+  type AccessDecision,
+  type AccessRules,
+} from "./accessPolicy";
+import { isQtmOwner } from "./qtmAccess";
 import { requireUser } from "./auth";
 import { publicUserColumns } from "./db";
 import { ApiError } from "./responses";
@@ -12,46 +24,11 @@ import type {
   SystemRole,
   UserRow,
 } from "./types";
-import {
-  isUomMailSystemBootstrapUser,
-  isUomMailSystemPermission,
-  isUomMailSystemServiceKey,
-  uomMailSystemFullAccessPermission,
-  uomMailSystemPermission,
-  uomMailSystemPermissions,
-} from "./uomMailAccess";
+import { isUomMailSystemBootstrapUser, uomMailSystemPermissions } from "./uomMailAccess";
 import { isUserActive } from "./userStatus";
 
-export type AccessReason =
-  | "allowed_by_default"
-  | "allowed_by_owner"
-  | "allowed_by_super_admin"
-  | "allowed_by_user_permission"
-  | "allowed_by_role_permission"
-  | "allowed_by_bootstrap_identity"
-  | "allowed_by_service_access"
-  | "allowed_by_page_access"
-  | "denied_by_user_permission"
-  | "denied_by_role_permission"
-  | "user_inactive"
-  | "service_disabled"
-  | "page_disabled"
-  | "missing_permission"
-  | "missing_service_access"
-  | "missing_page_access";
-
-export interface AccessDecision {
-  allowed: boolean;
-  reason: AccessReason;
-}
-
-export function isMailRoleManagedServiceKey(serviceKey: string): boolean {
-  return serviceKey === "chemvault_mail";
-}
-
-export function isMailRoleManagedPermissionKey(permissionKey: string): boolean {
-  return permissionKey === "service:chemvault_mail:access" || permissionKey.startsWith("mail:");
-}
+export { isMailRoleManagedPermissionKey, isMailRoleManagedServiceKey };
+export type { AccessDecision, AccessReason } from "./accessPolicy";
 
 const secretKeys = new Set([
   "password",
@@ -72,70 +49,28 @@ export function isSuperUser(user: Pick<UserRow, "system_role" | "source">): bool
   return user.system_role === "owner" || user.system_role === "super_admin";
 }
 
+function accessRules(user: Omit<UserRow, "password_hash">, snapshot: AccessSnapshot): AccessRules {
+  return {
+    ...snapshot,
+    active: !isInactiveUser(user),
+    systemRole: user.system_role,
+    bootstrapPermissions: [
+      ...(isUomMailSystemBootstrapUser(user) ? uomMailSystemPermissions : []),
+      ...(isQtmOwner(user) ? [qtmPermission] : []),
+    ],
+  };
+}
+
 export function evaluatePermission(user: UserRow, snapshot: AccessSnapshot, permissionKey: string): AccessDecision {
-  if (isInactiveUser(user)) return { allowed: false, reason: "user_inactive" };
-  if (isMailRoleManagedPermissionKey(permissionKey)) return { allowed: false, reason: "missing_permission" };
-
-  // Service entry remains explicit-only. Full feature access is available by
-  // default once the consuming service has separately confirmed entry access;
-  // an explicit per-user deny remains authoritative.
-  if (isUomMailSystemPermission(permissionKey)) {
-    if (snapshot.userPermissions.some((grant) => grant.key === permissionKey && grant.effect === "deny")) {
-      return { allowed: false, reason: "denied_by_user_permission" };
-    }
-    if (snapshot.userPermissions.some((grant) => grant.key === permissionKey && grant.effect === "allow")) {
-      return { allowed: true, reason: "allowed_by_user_permission" };
-    }
-    if (permissionKey === uomMailSystemFullAccessPermission) {
-      return { allowed: true, reason: "allowed_by_default" };
-    }
-    if (isUomMailSystemBootstrapUser(user)) {
-      return { allowed: true, reason: "allowed_by_bootstrap_identity" };
-    }
-    return { allowed: false, reason: "missing_permission" };
-  }
-
-  if (user.system_role === "owner") return { allowed: true, reason: "allowed_by_owner" };
-  if (user.system_role === "super_admin") return { allowed: true, reason: "allowed_by_super_admin" };
-
-  if (snapshot.userPermissions.some((grant) => grant.key === permissionKey && grant.effect === "deny")) {
-    return { allowed: false, reason: "denied_by_user_permission" };
-  }
-  if (snapshot.rolePermissions.some((grant) => grant.key === permissionKey && grant.effect === "deny")) {
-    return { allowed: false, reason: "denied_by_role_permission" };
-  }
-  if (snapshot.userPermissions.some((grant) => grant.key === permissionKey && grant.effect === "allow")) {
-    return { allowed: true, reason: "allowed_by_user_permission" };
-  }
-  if (snapshot.rolePermissions.some((grant) => grant.key === permissionKey && grant.effect === "allow")) {
-    return { allowed: true, reason: "allowed_by_role_permission" };
-  }
-
-  return { allowed: false, reason: "missing_permission" };
+  return decidePermission(accessRules(user, snapshot), permissionKey);
 }
 
 export function canAccessService(user: UserRow, snapshot: AccessSnapshot, serviceKey: string): AccessDecision {
-  if (isInactiveUser(user)) return { allowed: false, reason: "user_inactive" };
-  if (isMailRoleManagedServiceKey(serviceKey)) return { allowed: false, reason: "missing_permission" };
-  if (isUomMailSystemServiceKey(serviceKey)) return evaluatePermission(user, snapshot, uomMailSystemPermission);
-  if (isSuperUser(user)) return user.system_role === "owner" ? { allowed: true, reason: "allowed_by_owner" } : { allowed: true, reason: "allowed_by_super_admin" };
-
-  const direct = snapshot.services.find((grant) => grant.key === serviceKey);
-  if (direct && direct.status !== "active") return { allowed: false, reason: "service_disabled" };
-  if (direct?.status === "active") return { allowed: true, reason: "allowed_by_service_access" };
-
-  return evaluatePermission(user, snapshot, `service:${serviceKey}:access`);
+  return decideService(accessRules(user, snapshot), serviceKey);
 }
 
 export function canAccessPage(user: UserRow, snapshot: AccessSnapshot, pageKey: string): AccessDecision {
-  if (isInactiveUser(user)) return { allowed: false, reason: "user_inactive" };
-  if (isSuperUser(user)) return user.system_role === "owner" ? { allowed: true, reason: "allowed_by_owner" } : { allowed: true, reason: "allowed_by_super_admin" };
-
-  const direct = snapshot.pages.find((grant) => grant.key === pageKey);
-  if (direct && direct.status !== "active") return { allowed: false, reason: "page_disabled" };
-  if (direct?.status === "active") return { allowed: true, reason: "allowed_by_page_access" };
-
-  return evaluatePermission(user, snapshot, `page:${pageKey}:view`);
+  return decidePage(accessRules(user, snapshot), pageKey);
 }
 
 export function evaluateAccessCheck(
@@ -143,16 +78,18 @@ export function evaluateAccessCheck(
   snapshot: AccessSnapshot,
   input: { permission?: string | null; service?: string | null; page?: string | null },
 ): AccessDecision {
-  if (input.permission) return evaluatePermission(user, snapshot, input.permission);
-
+  // Only check the dimensions the caller requested. A permission must not
+  // short-circuit an explicitly supplied service or page restriction.
+  const rules = accessRules(user, snapshot);
   if (input.service) {
-    const service = canAccessService(user, snapshot, input.service);
-    if (!service.allowed) return service;
-    if (!input.page) return service;
+    const service = decideService(rules, input.service);
+    if (!service.allowed || (!input.page && !input.permission)) return service;
   }
-
-  if (input.page) return canAccessPage(user, snapshot, input.page);
-
+  if (input.page) {
+    const page = decidePage(rules, input.page);
+    if (!page.allowed || !input.permission) return page;
+  }
+  if (input.permission) return decidePermission(rules, input.permission);
   return { allowed: false, reason: "missing_permission" };
 }
 
@@ -184,32 +121,26 @@ export async function loadAccessSnapshot(db: D1Database, user: UserRow): Promise
   };
 }
 
+/** Derive grants from the same snapshot and deny precedence as single checks. */
+export function effectivePermissionKeys(
+  user: Omit<UserRow, "password_hash">,
+  snapshot: AccessSnapshot,
+  definitions: readonly { key: string }[],
+): string[] {
+  if (isInactiveUser(user)) return [];
+  const rules = accessRules(user, snapshot);
+  const candidates = isSuperUser(user) ? definitions : [...snapshot.rolePermissions, ...snapshot.userPermissions];
+  const keys = new Set([...candidates.map(({ key }) => key), ...uomMailSystemPermissions, qtmPermission]);
+  return [...keys].filter((key) => decidePermission(rules, key).allowed).sort();
+}
+
 export async function loadEffectivePermissionKeys(db: D1Database, user: UserRow): Promise<string[]> {
   if (isInactiveUser(user)) return [];
   const snapshot = await loadAccessSnapshot(db, user);
-  const allowedUomMailSystemPermissions = uomMailSystemPermissions.filter(
-    (permissionKey) => evaluatePermission(user, snapshot, permissionKey).allowed,
-  );
-
-  if (isSuperUser(user)) {
-    const rows = await db.prepare(`SELECT key FROM permissions ORDER BY key`).all<{ key: string }>();
-    const keys = (rows.results || [])
-      .map((row) => row.key)
-      .filter((key) => !isMailRoleManagedPermissionKey(key) && !isUomMailSystemPermission(key));
-    keys.push(...allowedUomMailSystemPermissions);
-    return keys.sort();
-  }
-
-  const keys = new Set<string>();
-  for (const grant of snapshot.rolePermissions) {
-    if (grant.effect === "allow" && !isUomMailSystemPermission(grant.key)) keys.add(grant.key);
-  }
-  for (const grant of snapshot.userPermissions) {
-    if (grant.effect === "allow" && !isUomMailSystemPermission(grant.key)) keys.add(grant.key);
-    if (grant.effect === "deny") keys.delete(grant.key);
-  }
-  for (const permissionKey of allowedUomMailSystemPermissions) keys.add(permissionKey);
-  return [...keys].sort();
+  const definitions = isSuperUser(user)
+    ? (await db.prepare(`SELECT key FROM permissions ORDER BY key`).all<{ key: string }>()).results
+    : [];
+  return effectivePermissionKeys(user, snapshot, definitions);
 }
 
 export async function loadUserMailAccount(db: D1Database, userId: string): Promise<PublicMailAccount | null> {
@@ -250,11 +181,13 @@ export async function requirePermission(env: Env, request: Request, permissionKe
   return { ...context, snapshot, decision };
 }
 
+export function hasAdminRole(user: Pick<UserRow, "role" | "system_role">): boolean {
+  return hasConsoleRole(user.role, user.system_role);
+}
+
 export async function requireAdmin(env: Env, request: Request) {
   const context = await requireUser(env, request);
-  if (context.user.role === "admin" || ["admin", "super_admin", "owner"].includes(context.user.system_role)) {
-    return context;
-  }
+  if (hasAdminRole(context.user)) return context;
 
   const snapshot = await loadAccessSnapshot(env.DB, context.user);
   const decision = evaluatePermission(context.user, snapshot, "admin:users:view");
@@ -272,7 +205,7 @@ export async function requireSuperAdmin(env: Env, request: Request) {
 
 export function assertActorCanManageTarget(input: {
   actor: UserRow;
-  target: UserRow;
+  target: Omit<UserRow, "password_hash">;
   action: "update_role" | "update_status" | "delete" | "permissions" | "mail";
   nextSystemRole?: SystemRole;
 }) {
@@ -348,7 +281,15 @@ export async function writeAuditLog(input: {
     .run();
 }
 
-export function toPublicMailAccount(row: MailAccountRow): PublicMailAccount {
+export function toPublicMailAccount(row: MailAccountRow): PublicMailAccount & { aliasesUnreadable?: boolean } {
+  // Invalid legacy data should not make a user or the whole mailbox directory unavailable.
+  let aliases: unknown;
+  try {
+    aliases = row.aliases ? JSON.parse(row.aliases) : [];
+  } catch {
+    aliases = null;
+  }
+  const readableAliases = Array.isArray(aliases) && aliases.every((alias) => typeof alias === "string") ? aliases : null;
   return {
     id: row.id,
     userId: row.user_id,
@@ -360,7 +301,8 @@ export function toPublicMailAccount(row: MailAccountRow): PublicMailAccount {
     canReceive: Boolean(row.can_receive),
     canLoginMail: Boolean(row.can_login_mail),
     mailboxQuotaMb: row.mailbox_quota_mb,
-    aliases: row.aliases ? JSON.parse(row.aliases) : [],
+    aliases: readableAliases ?? [],
+    ...(!readableAliases && { aliasesUnreadable: true }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

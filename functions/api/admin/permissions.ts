@@ -1,21 +1,14 @@
+import { qtmPermission } from "../../_shared/accessPolicy";
 import { isMailRoleManagedPermissionKey, requireAdmin } from "../../_shared/permissions";
 import { ApiError, handleApi, jsonResponse, readJson } from "../../_shared/responses";
 import { randomId } from "../../_shared/security";
 import type { Env, PermissionDefinition } from "../../_shared/types";
-import { writeAuditLog } from "../../_shared/permissions";
-
-function toPublicPermission(row: PermissionDefinition) {
-  return {
-    id: row.id,
-    key: row.key,
-    name: row.name,
-    description: row.description,
-    category: row.category,
-    createdAt: row.created_at,
-  };
-}
+import { canEditDefinitions, publicDefinition, writeDefinition } from "../../_shared/adminDefinitions";
 
 function validatePermissionPayload(input: unknown): Omit<PermissionDefinition, "id" | "created_at"> {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ApiError("VALIDATION_ERROR", "Provide a permission definition.", 400);
+  }
   const payload = input as Partial<Record<"key" | "name" | "description" | "category", unknown>>;
   const key = typeof payload.key === "string" ? payload.key.trim() : "";
   const name = typeof payload.name === "string" ? payload.name.trim() : "";
@@ -41,9 +34,12 @@ function validatePermissionPayload(input: unknown): Omit<PermissionDefinition, "
 
 export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
   handleApi(request, async () => {
-    await requireAdmin(env, request);
+    const { user } = await requireAdmin(env, request);
     const rows = await env.DB.prepare(`SELECT * FROM permissions ORDER BY category, key`).all<PermissionDefinition>();
-    return jsonResponse(request, { permissions: (rows.results || []).filter((row) => !isMailRoleManagedPermissionKey(row.key)).map(toPublicPermission) });
+    return jsonResponse(request, {
+      canEdit: await canEditDefinitions(env.DB, user),
+      permissions: (rows.results || []).filter((row) => row.key !== qtmPermission && !isMailRoleManagedPermissionKey(row.key)).map(publicDefinition),
+    });
   });
 
 export const onRequestPost: PagesFunction<Env> = async ({ env, request }) =>
@@ -53,27 +49,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ env, request }) =>
     const id = randomId("perm");
     const now = new Date().toISOString();
 
-    try {
-      await env.DB.prepare(
-        `INSERT INTO permissions (id, key, name, description, category, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-        .bind(id, payload.key, payload.name, payload.description, payload.category, now)
-        .run();
-    } catch {
-      throw new ApiError("VALIDATION_ERROR", "Permission key already exists.", 409);
-    }
-
-    await writeAuditLog({
-      env,
-      request,
-      actorUserId: actor.id,
-      action: "permission.create",
-      resourceType: "permission",
-      resourceId: id,
-      details: payload,
-    });
-
-    const row = await env.DB.prepare(`SELECT * FROM permissions WHERE id = ?`).bind(id).first<PermissionDefinition>();
-    return jsonResponse(request, { permission: row ? toPublicPermission(row) : null }, { status: 201 });
+    const permission = await writeDefinition(env.DB, request, actor, { ...payload, id, created_at: now });
+    return jsonResponse(request, { permission }, { status: 201 });
   });

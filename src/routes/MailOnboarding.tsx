@@ -1,8 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, KeyRound, Mail, Send, UserRound } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { BrandLogo } from "../components/BrandLogo";
-import { UserSystemFooter } from "../components/UserSystemFooter";
+import { PublicPage } from "../components/Suite";
 import { ButtonSpinner, StatusBadge } from "../components/UiPrimitives";
 import { useToast } from "../components/Toast";
 import { ApiClientError, apiRequest } from "../lib/api";
@@ -16,6 +15,8 @@ const providerLabels: Record<string, string> = {
   apple: "Apple Account",
   google: "Google",
   github: "GitHub",
+  microsoft: "Microsoft",
+  local: "Email",
 };
 
 function suggestedMailbox(email: string): string {
@@ -170,9 +171,9 @@ export function MailOnboarding() {
   }
 
   return (
-    <main className="auth-page mail-onboarding-page">
+    <PublicPage className="auth-page mail-onboarding-page">
       <section className="auth-card auth-card-wide mail-onboarding-card">
-        <BrandLogo compact title="ChemVault User Center" subtitle={`${providerLabel} sign-in`} />
+        <p className="label">ChemVault Mail · {providerLabel} sign-in</p>
         <div className="mail-onboarding-header">
           <div className="apple-onboarding-icon">
             <Mail className="h-5 w-5" />
@@ -183,8 +184,8 @@ export function MailOnboarding() {
           </div>
         </div>
 
-        {error ? <div className="alert-error">{error}</div> : null}
-        {sentMessage ? <div className="alert-success">{sentMessage}</div> : null}
+        {error ? <div className="alert-error" role="alert">{error}</div> : null}
+        {sentMessage ? <div className="alert-success" role="status">{sentMessage}</div> : null}
 
         {user.mailAccount ? (
           <div className="external-identity-card">
@@ -202,7 +203,7 @@ export function MailOnboarding() {
                   <UserRound className="h-4 w-4" />
                   <div>
                     <h2>Profile details</h2>
-                    <p>Enter the Name and institution ChemVault should use for this account.</p>
+                    <p>Enter the name and institution to use for this account.</p>
                   </div>
                 </div>
                 <div className="form-grid">
@@ -251,11 +252,11 @@ export function MailOnboarding() {
               </div>
 
               <div className="mail-onboarding-choice">
-                <button className={mode === "bind" ? "mail-choice-active" : ""} type="button" onClick={() => setMode("bind")}>
+                <button aria-pressed={mode === "bind"} className={mode === "bind" ? "mail-choice-active" : ""} type="button" onClick={() => setMode("bind")}>
                   <KeyRound className="h-4 w-4" />
                   I have one
                 </button>
-                <button className={mode === "apply" ? "mail-choice-active" : ""} type="button" onClick={() => setMode("apply")}>
+                <button aria-pressed={mode === "apply"} className={mode === "apply" ? "mail-choice-active" : ""} type="button" onClick={() => setMode("apply")}>
                   <Send className="h-4 w-4" />
                   Request one
                 </button>
@@ -336,7 +337,6 @@ export function MailOnboarding() {
           </>
         )}
       </section>
-      <UserSystemFooter compact />
-    </main>
+    </PublicPage>
   );
 }

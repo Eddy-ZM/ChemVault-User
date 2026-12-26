@@ -20,6 +20,48 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      (() => {
+        const recoveryKey = "chemvault-user:boot-recovery";
+
+        function showRecovery() {
+          const root = document.getElementById("root");
+          if (!root || root.childElementCount > 0) return;
+          root.innerHTML =
+            '<main style="min-height:100vh;display:grid;place-items:center;padding:24px;background:#071322;color:#e2e8f0;font:16px/1.6 system-ui,sans-serif">' +
+            '<section role="alert" style="width:min(680px,100%);padding:40px;border:1px solid #334155;border-radius:16px;background:#111d2d">' +
+            '<h1 style="margin:0;color:#fff;font-size:32px">ChemVault could not finish loading</h1>' +
+            '<p style="margin:16px 0 24px">The browser could not start the latest application files. Reload the page to try again.</p>' +
+            '<button onclick="location.reload()" style="border:0;border-radius:8px;padding:12px 18px;background:#2563eb;color:#fff;font:inherit;font-weight:700;cursor:pointer">Reload page</button>' +
+            "</section></main>";
+        }
+
+        function recoverOnce() {
+          const root = document.getElementById("root");
+          if (!root || root.childElementCount > 0) {
+            sessionStorage.removeItem(recoveryKey);
+            return;
+          }
+          if (sessionStorage.getItem(recoveryKey)) {
+            showRecovery();
+            return;
+          }
+          sessionStorage.setItem(recoveryKey, "1");
+          const url = new URL(window.location.href);
+          url.searchParams.set("cv-refresh", Date.now().toString());
+          window.location.replace(url);
+        }
+
+        window.addEventListener(
+          "error",
+          (event) => {
+            if (event.target instanceof HTMLScriptElement) recoverOnce();
+          },
+          true,
+        );
+        window.addEventListener("DOMContentLoaded", () => window.setTimeout(recoverOnce, 4000));
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

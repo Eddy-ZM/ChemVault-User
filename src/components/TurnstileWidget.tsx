@@ -26,27 +26,35 @@ declare global {
 const turnstileScriptId = "cloudflare-turnstile-script";
 const turnstileScriptSrc = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 
+let scriptRequest: Promise<void> | undefined;
+
 function loadTurnstileScript(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
+  if (scriptRequest) return scriptRequest;
 
-  const existing = document.getElementById(turnstileScriptId) as HTMLScriptElement | null;
-  if (existing) {
-    return new Promise((resolve, reject) => {
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error("Turnstile failed to load.")), { once: true });
-    });
-  }
-
-  return new Promise((resolve, reject) => {
+  scriptRequest = new Promise<void>((resolve, reject) => {
     const script = document.createElement("script");
     script.id = turnstileScriptId;
     script.src = turnstileScriptSrc;
     script.async = true;
     script.defer = true;
-    script.addEventListener("load", () => resolve(), { once: true });
-    script.addEventListener("error", () => reject(new Error("Turnstile failed to load.")), { once: true });
+    const fail = () => {
+      clearTimeout(deadline);
+      script.onload = script.onerror = null;
+      script.remove();
+      scriptRequest = undefined;
+      reject(new Error("Turnstile failed to load."));
+    };
+    const deadline = window.setTimeout(fail, 15_000);
+    script.onload = () => {
+      if (!window.turnstile) return fail();
+      clearTimeout(deadline);
+      resolve();
+    };
+    script.onerror = fail;
     document.head.appendChild(script);
   });
+  return scriptRequest;
 }
 
 export interface TurnstileWidgetHandle {
@@ -86,6 +94,7 @@ export const TurnstileWidget = forwardRef<TurnstileWidgetHandle, TurnstileWidget
   const widgetIdRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useImperativeHandle(
     ref,
@@ -120,13 +129,16 @@ export const TurnstileWidget = forwardRef<TurnstileWidgetHandle, TurnstileWidget
           execution,
           theme: "light",
           callback: (token) => {
+            if (cancelled) return;
+            setFailed(false);
             setLoading(false);
             onVerify(token);
           },
           "expired-callback": () => {
-            onExpire();
+            if (!cancelled) onExpire();
           },
           "error-callback": () => {
+            if (cancelled) return;
             setFailed(true);
             setLoading(false);
             onError();
@@ -136,6 +148,7 @@ export const TurnstileWidget = forwardRef<TurnstileWidgetHandle, TurnstileWidget
         onReady?.();
       })
       .catch(() => {
+        if (cancelled) return;
         setFailed(true);
         setLoading(false);
         onError();
@@ -148,13 +161,28 @@ export const TurnstileWidget = forwardRef<TurnstileWidgetHandle, TurnstileWidget
       }
       widgetIdRef.current = null;
     };
-  }, [action, appearance, execution, onError, onExpire, onReady, onVerify, siteKey]);
+  }, [action, appearance, attempt, execution, onError, onExpire, onReady, onVerify, siteKey]);
 
   return (
     <div className={className}>
       <div ref={containerRef} className="turnstile-widget" />
-      {showStatus && loading ? <p>Loading Cloudflare verification...</p> : null}
-      {showStatus && failed ? <p className="turnstile-error">Verification widget failed to load. Refresh the page and try again.</p> : null}
+      {showStatus && loading ? <p role="status">Loading verification…</p> : null}
+      {failed ? (
+        <>
+          {showStatus ? <p className="turnstile-error" role="alert">Verification failed. Check your connection and retry here.</p> : null}
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            }}
+          >
+            Retry verification
+          </button>
+        </>
+      ) : null}
     </div>
   );
 });

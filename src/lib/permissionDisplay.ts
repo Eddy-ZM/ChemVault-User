@@ -1,3 +1,5 @@
+import { qtmPermission } from "../../functions/_shared/accessPolicy";
+import { pageServiceMap } from "../../functions/_shared/accessPolicy";
 import type { PermissionDefinition } from "./types";
 
 interface CategoryDisplay {
@@ -46,7 +48,7 @@ const categories: Record<string, CategoryDisplay> = {
     order: 40,
   },
   model: {
-    label: "Model",
+    label: "Molecule Studio",
     description: "Controls model viewing, editing, execution, and model administration.",
     order: 50,
   },
@@ -110,9 +112,9 @@ const resourceLabels: Record<string, string> = {
   chemvault_mail: "ChemVault Mail",
   chemvault_main: "ChemVault Main Site",
   chemvault_main_admin: "ChemVault Main Site Admin",
-  chemvault_model: "ChemVault Model",
+  chemvault_model: "Molecule Studio",
   chemvault_molecule: "ChemVault Molecule",
-  chemvault_notif: "ChemVault Notif",
+  chemvault_notif: "Notifications",
   chemvault_user: "User Center",
   "uom-su-mail-system": "University of Manchester Student Representative Mail System",
   dashboard: "Dashboard",
@@ -120,39 +122,17 @@ const resourceLabels: Record<string, string> = {
   extract: "Extract",
   file: "Files",
   molecule: "Molecule",
-  model: "Model",
+  model: "Molecule Studio",
   main_admin: "Main Admin",
   main_admin_forms: "Main Forms Admin",
   main_admin_leads: "Main Leads Admin",
   forms: "Forms",
   leads: "Leads",
   compliance: "Compliance",
-  notif: "Notif",
+  notif: "Notifications",
   plan: "Plan",
   profile: "Profile",
   security: "Security",
-};
-
-const pageServiceMap: Record<string, string> = {
-  admin: "chemvault_admin",
-  admin_audit: "chemvault_admin",
-  admin_mail: "chemvault_admin",
-  admin_permissions: "chemvault_admin",
-  admin_services: "chemvault_admin",
-  admin_users: "chemvault_admin",
-  main_admin: "chemvault_main_admin",
-  main_admin_forms: "chemvault_main_admin",
-  main_admin_leads: "chemvault_main_admin",
-  dashboard: "chemvault_user",
-  docs: "chemvault_docs",
-  extract: "chemvault_extract",
-  file: "chemvault_file",
-  model: "chemvault_model",
-  molecule: "chemvault_molecule",
-  notif: "chemvault_notif",
-  plan: "chemvault_user",
-  profile: "chemvault_user",
-  security: "chemvault_user",
 };
 
 const categoryServiceMap: Record<string, string> = {
@@ -166,8 +146,12 @@ const categoryServiceMap: Record<string, string> = {
 const uomMailSystemPermission = "service:uom-su-mail-system:access";
 const uomMailSystemFullAccessPermission = "feature:uom-su-mail-system:full_access";
 
+function lookup<T>(labels: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : undefined;
+}
+
 export function getCategoryDisplay(category: string): CategoryDisplay {
-  return categories[category] || {
+  return lookup(categories, category) || {
     label: titleCase(category),
     description: "Custom permission category.",
     order: 200,
@@ -183,10 +167,26 @@ export function sortPermissionCategories([left]: [string, PermissionDefinition[]
 export function getPermissionDisplay(permission: PermissionDefinition): PermissionDisplay {
   const category = getCategoryDisplay(permission.category);
   const [area, resource = "", action = "access", extra = ""] = permission.key.split(":");
+  if (permission.key.split(":").length === 2 && ["file", "docs", "model", "api"].includes(area)) {
+    const title = toActionName(resource) + " " + toResourceName(area);
+    return {
+      title,
+      summary: cleanDescription(permission) || "Controls this action after the required access checks.",
+      categoryLabel: category.label, categoryDescription: category.description,
+    };
+  }
   const resourceName = toResourceName(resource || area);
   const actionName = toActionName(extra ? `${action}_${extra}` : action);
   const description = cleanDescription(permission);
 
+  if (permission.key === qtmPermission) {
+    return {
+      title: "QTM Workspace",
+      summary: description || "Personal access to the QTM workspace for the designated account only.",
+      categoryLabel: category.label,
+      categoryDescription: category.description,
+    };
+  }
   if (permission.key === uomMailSystemFullAccessPermission) {
     return {
       title: "Full service access",
@@ -196,7 +196,7 @@ export function getPermissionDisplay(permission: PermissionDefinition): Permissi
     };
   }
 
-  if (area === "service") {
+  if (area === "service" && /^service:[a-z0-9_-]+:access$/.test(permission.key)) {
     return {
       title: `Access ${resourceName}`,
       summary: description || `Lets the user enter ${resourceName}. Other page and feature permissions under this service are unusable without this access.`,
@@ -233,8 +233,8 @@ export function getPermissionDisplay(permission: PermissionDefinition): Permissi
   }
 
   return {
-    title: `${actionName} ${resourceName}`,
-    summary: description || `Allows ${actionName.toLowerCase()} actions for ${resourceName} after the required service access is also allowed.`,
+    title: permission.name.trim() || `${actionName} ${resourceName}`,
+    summary: description || "This rule applies where an application checks the permission key.",
     categoryLabel: category.label,
     categoryDescription: category.description,
   };
@@ -253,8 +253,8 @@ export function getPermissionDependency(permission: PermissionDefinition): Permi
 
   const serviceKey =
     area === "page"
-      ? pageServiceMap[resource]
-      : categoryServiceMap[permission.category] || categoryServiceMap[area] || null;
+      ? lookup(pageServiceMap, resource)
+      : lookup(categoryServiceMap, permission.category) || lookup(categoryServiceMap, area) || null;
   if (!serviceKey) return null;
 
   return {
@@ -270,11 +270,12 @@ export function permissionSearchText(permission: PermissionDefinition): string {
 }
 
 function toActionName(value: string): string {
-  return actionLabels[value] || titleCase(value);
+  return lookup(actionLabels, value) || titleCase(value);
 }
 
 function toResourceName(value: string): string {
-  if (resourceLabels[value]) return resourceLabels[value];
+  const label = lookup(resourceLabels, value);
+  if (label) return label;
   const cleaned = value.replace(/^chemvault_/, "ChemVault ");
   return titleCase(cleaned);
 }

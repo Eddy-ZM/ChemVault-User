@@ -1,268 +1,177 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, RefreshCw, Trash2 } from "lucide-react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { ApiClientError, apiRequest } from "../lib/api";
-import type { AuditLog, MailAccount, PageAccess, PermissionGrant, ServiceAccess, User } from "../lib/types";
-import { LoadingBlock, StatusBadge } from "../components/UiPrimitives";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, RefreshCw, Trash2 } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { apiRequest, ApiClientError } from "../lib/api";
+import { accountRestrictions, reviewedUser } from "../lib/adminUserList";
+import { formatUtc } from "../lib/adminAudit";
+import { useAuth } from "../lib/auth";
+import { useUnsavedChanges } from "../lib/useUnsavedChanges";
+import { useManagedUser } from "../components/ManagedUser";
 import { useToast } from "../components/Toast";
 import { ConfirmDialog } from "../components/Modal";
-
-interface UserDetailResponse {
-  user: User;
-  mailAccount: MailAccount | null;
-  permissions: PermissionGrant[];
-  rolePermissions: PermissionGrant[];
-  services: ServiceAccess[];
-  pages: PageAccess[];
-  usage: { aiExtractionCreditsUsed: number; storageUsedMb: number; apiRequestsThisMonth: number };
-  auditLogs: AuditLog[];
-  lifecycleJob: LifecycleJob | null;
-}
-
-interface LifecycleJob {
-  id: string;
-  status: "running" | "completed" | "failed";
-  services: Array<{ service: string; status: "completed" | "failed"; error?: string }>;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-}
+import { AuditList } from "../components/AuditList";
+import { StatusBadge } from "../components/UiPrimitives";
+import { catalogRows, EffectiveResult, isBlocked, useAccessFilter } from "../components/EffectiveAccess";
+import { permissionRows } from "../lib/adminAccess";
 
 interface DeleteUserResponse {
   ok: boolean;
   pending: boolean;
-  lifecycleJobId: string;
-  lifecycleStatus: string;
   forcedLocalDeletion?: boolean;
 }
 
 export function UserDetail() {
-  const { id } = useParams();
-  const navigate = useNavigate();
+  const { user: actor } = useAuth();
+  const { detail, access, reload, accept, base, listState } = useManagedUser();
+  const { user, usage, mailAccount, lifecycleJob } = detail;
   const { notify } = useToast();
-  const [detail, setDetail] = useState<UserDetailResponse | null>(null);
-  const [expandedLogId, setExpandedLogId] = useState("");
-  const [loading, setLoading] = useState(true);
+  const navigate = useNavigate();
+  const [confirm, setConfirm] = useState<"delete" | "retry" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [depart, setDepart] = useState(false);
   const [error, setError] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [retryingLifecycle, setRetryingLifecycle] = useState(false);
-
-  async function load(showToast = false) {
-    if (!id) return;
-    try {
-      setLoading(true);
-      const body = await apiRequest<UserDetailResponse>(`/api/admin/users/${id}`);
-      setDetail(body);
-      setError("");
-      if (showToast) notify({ title: "User detail refreshed", tone: "success" });
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "User detail failed to load.";
-      setError(message);
-      notify({ title: "User detail failed to load", description: message, tone: "error" });
-    } finally {
-      setLoading(false);
-    }
-  }
-
+  const inFlight = useRef(false);
+  const restrictions = accountRestrictions(actor!, user);
+  const { pending } = restrictions;
+  useUnsavedChanges(false, busy);
   useEffect(() => {
-    void load();
-  }, [id]);
+    if (depart && !busy) navigate("/admin/users", { state: listState, replace: true });
+  }, [depart, busy, navigate, listState]);
 
-  async function deleteUser() {
-    if (!detail) return;
+  async function run(action: "delete" | "retry" | "refresh") {
+    if (inFlight.current || (action !== "refresh" && (!restrictions.canDelete || confirm !== action))) return;
+    inFlight.current = true;
+    setBusy(true);
     try {
-      setDeleting(true);
-      const result = await apiRequest<DeleteUserResponse>(`/api/admin/users/${detail.user.id}`, { method: "DELETE" });
-      if (result.pending) {
-        notify({
-          title: "Deletion pending",
-          description: "The account is blocked. Retry failed services, or delete again to remove the local account.",
-          tone: "warning",
+      if (action === "delete") {
+        const result = await apiRequest<DeleteUserResponse>("/api" + base, {
+          method: "DELETE", body: JSON.stringify(reviewedUser(user)),
         });
-        await load();
-      } else {
-        notify({
-          title: result.forcedLocalDeletion ? "Pending user removed" : "User deleted",
-          description: detail.user.email,
-          tone: "warning",
-        });
-        navigate("/admin/users", { replace: true });
+        if (result.pending) {
+          notify({ title: "Deletion pending", description: "The account is blocked while services complete cleanup.", tone: "warning" });
+        } else if (result.ok) {
+          notify({ title: result.forcedLocalDeletion ? "Local account removed" : "User deleted", tone: "warning" });
+          setDepart(true);
+          return;
+        } else throw new Error("Unknown deletion result");
       }
+      if (action === "retry" && pending && lifecycleJob?.status === "failed") {
+        const result = await apiRequest<{ ok: boolean }>("/api/admin/lifecycle/" + encodeURIComponent(lifecycleJob.id), { method: "POST", body: JSON.stringify(reviewedUser(user)) });
+        if (result.ok) {
+          notify({ title: "Deletion completed", description: "All required services confirmed deletion.", tone: "success" });
+          setDepart(true);
+          return;
+        }
+        notify({ title: "Deletion is still pending", tone: "warning" });
+      }
+      accept(await reload());
+      setError("");
+      if (action === "refresh") notify({ title: "Account refreshed", tone: "success" });
     } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "User delete failed.";
-      notify({ title: "User delete failed", description: message, tone: "error" });
+      setError(err instanceof ApiClientError ? err.message : "Could not verify this account. Check your connection.");
     } finally {
-      setDeleting(false);
-      setConfirmDelete(false);
+      setConfirm(null);
+      setBusy(false);
+      inFlight.current = false;
     }
   }
 
-  async function retryLifecycle() {
-    if (!detail?.lifecycleJob) return;
-    try {
-      setRetryingLifecycle(true);
-      const result = await apiRequest<{ ok: boolean; lifecycleStatus: string }>(`/api/admin/lifecycle/${detail.lifecycleJob.id}`, { method: "POST" });
-      if (result.ok) {
-        notify({ title: "Deletion completed", description: "All required services confirmed deletion.", tone: "success" });
-        navigate("/admin/users", { replace: true });
-      } else {
-        notify({ title: "Deletion still incomplete", description: "One or more services still need attention.", tone: "warning" });
-        await load();
-      }
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "Lifecycle retry failed.";
-      notify({ title: "Lifecycle retry failed", description: message, tone: "error" });
-    } finally {
-      setRetryingLifecycle(false);
-    }
-  }
-
-  if (error) return <section className="page-section"><div className="alert-error">{error}</div></section>;
-  if (!detail) return <section className="page-section"><LoadingBlock label="Loading user detail..." /></section>;
+  const pages = useMemo(() => catalogRows(access, access, "pages"), [access]);
+  const exceptions = useMemo(() => permissionRows(access, access, []).filter((row) => row.level === "mixed").length, [access]);
+  const { controls, visible } = useAccessFilter(pages, "pages", false);
+  const blocked = pages.filter((row) => isBlocked(row.outcome)).length;
+  const [showAll, setShowAll] = useState(false);
+  const latest = Array.isArray(detail.auditLogs) ? detail.auditLogs.slice(0, 4) : undefined;
+  const assignments = detail.mailCount ?? (mailAccount ? 1 : 0);
+  const retry = confirm === "retry";
 
   return (
-    <section className="page-section">
-      <div className="section-heading">
+    <>
+      <div className="admin-section-title">
+        <div><h2>Account overview</h2><p>Joined {formatUtc(user.createdAt)} · Last sign-in {user.lastLoginAt ? formatUtc(user.lastLoginAt) : "not recorded"}</p></div>
+        <div className="admin-inline">
+          <button type="button" className="secondary-button" onClick={() => void run("refresh")} disabled={busy}>
+            <RefreshCw size={15} className={busy ? "animate-spin" : ""} /> Refresh
+          </button>
+          {restrictions.canEdit && !error && !busy &&
+            <Link to="/admin/users" state={{ ...listState, editUserId: user.id }} className="secondary-button">Edit roles and status</Link>}
+        </div>
+      </div>
+      {error && <p className="admin-notice danger" role="alert">{error} Refresh before trying another action.</p>}
+      {restrictions.reason && !pending && <p className="admin-notice">{restrictions.reason}</p>}
+      {pending && <div className="admin-notice">
+        <div><strong>Account deletion pending</strong><p>Sign-in and service access are blocked until cleanup finishes.</p>
+          {lifecycleJob && <div className="admin-inline">{lifecycleJob.services.filter(Boolean).map((item, i) =>
+            <span key={i}>{item.service} <StatusBadge value={item.status} /></span>)}</div>}
+        </div>
+        {lifecycleJob?.status === "failed" && restrictions.canDelete &&
+          <button className="secondary-button" type="button" disabled={busy || !!error} onClick={() => setConfirm("retry")}>Retry cleanup</button>}
+      </div>}
+
+      <div className="admin-panel account-facts">
         <div>
-          <p className="label">User Detail</p>
-          <h1>{detail.user.name}</h1>
-          <p className="text-sm text-slate-500">{detail.user.email}</p>
+          <h3>Identity</h3>
+          <p>{user.institution || "No institution recorded"}</p>
+          <p>Source · {user.source.replace(/_/g, " ")}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <button className="secondary-button" type="button" onClick={() => void load(true)} disabled={loading}>
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-          <Link className="secondary-button" to={`/admin/users/${detail.user.id}/permissions`}>Permissions</Link>
-          <Link className="secondary-button" to={`/admin/users/${detail.user.id}/services`}>Services</Link>
-          <Link className="secondary-button" to={`/admin/users/${detail.user.id}/pages`}>Pages</Link>
-          <button className="danger-button" type="button" onClick={() => setConfirmDelete(true)} disabled={detail.user.status === "deleted"}>
-            <Trash2 className="h-4 w-4" />
-            Delete user
-          </button>
+        <div>
+          {detail.canViewMail ? <Link className="admin-link" to="/admin/mail" state={{ ...listState, userId: user.id }}>Mailboxes ({assignments}) <ArrowRight size={14} /></Link>
+            : <h3>Mailboxes ({assignments})</h3>}
+          {!detail.canViewMail ? <p>Mail administration access is required to see mailbox details.</p> : mailAccount ? <>
+            <p>{mailAccount.mailAddress}</p>
+            <p>{mailAccount.mailRole.replace(/_/g, " ")} · {mailAccount.mailStatus} · {mailAccount.mailboxQuotaMb} MB</p>
+            {mailAccount.aliases.length > 0 && <p>Aliases · {mailAccount.aliases.join(", ")}</p>}
+          </> : <p>No mailbox assigned</p>}
+          <small>ChemVault Mail decides runtime access by Mail role.</small>
         </div>
-      </div>
-
-      <div className="grid gap-4 xl:grid-cols-3">
-        <div className="settings-panel">
-          <h2 className="text-lg font-semibold text-slate-950">Identity</h2>
-          <dl className="detail-list">
-            <dt>Account role</dt><dd><StatusBadge value={detail.user.role} /></dd>
-            <dt>System role</dt><dd><StatusBadge value={detail.user.systemRole} /></dd>
-            <dt>Status</dt><dd><StatusBadge value={detail.user.globalStatus} /></dd>
-            <dt>Source</dt><dd>{detail.user.source}</dd>
-            <dt>Institution</dt><dd>{detail.user.institution || "-"}</dd>
-            <dt>Joined</dt><dd>{new Date(detail.user.createdAt).toLocaleDateString()}</dd>
-          </dl>
-        </div>
-
-        <div className="settings-panel">
-          <h2 className="text-lg font-semibold text-slate-950">Mail account</h2>
-          {detail.mailAccount ? (
-            <dl className="detail-list">
-              <dt>Address</dt><dd>{detail.mailAccount.mailAddress}</dd>
-              <dt>Mail role</dt><dd><StatusBadge value={detail.mailAccount.mailRole} /></dd>
-              <dt>Status</dt><dd><StatusBadge value={detail.mailAccount.mailStatus} /></dd>
-              <dt>Quota</dt><dd>{detail.mailAccount.mailboxQuotaMb} MB</dd>
-              <dt>Aliases</dt><dd>{detail.mailAccount.aliases.join(", ") || "-"}</dd>
-              <dt>Mail control</dt><dd>Follows Mail role assignment</dd>
-            </dl>
-          ) : (
-            <p className="text-sm text-slate-500">No ChemVault mailbox assigned.</p>
-          )}
-        </div>
-
-        <div className="settings-panel">
-          <h2 className="text-lg font-semibold text-slate-950">Usage</h2>
-          <dl className="detail-list">
-            <dt>AI extraction</dt><dd>{detail.usage.aiExtractionCreditsUsed}</dd>
-            <dt>Storage</dt><dd>{detail.usage.storageUsedMb} MB</dd>
-            <dt>API requests</dt><dd>{detail.usage.apiRequestsThisMonth}</dd>
-          </dl>
+        <div>
+          <h3>Usage</h3>
+          <p>{usage.storageUsedMb.toLocaleString()} MB storage · {usage.aiExtractionCreditsUsed.toLocaleString()} extraction credits</p>
+          <p>{usage.apiRequestsThisMonth.toLocaleString()} API requests</p>
         </div>
       </div>
-
-      {detail.lifecycleJob && detail.user.status === "deletion_pending" ? (
-        <div className="settings-panel border-amber-200 bg-amber-50">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-950">Account deletion pending</h2>
-              <p className="mt-1 text-sm text-slate-600">Sign-in and service access are blocked while required services finish deletion.</p>
-            </div>
-            <button className="secondary-button" type="button" onClick={() => void retryLifecycle()} disabled={retryingLifecycle || detail.lifecycleJob.status !== "failed"}>
-              <RefreshCw className={`h-4 w-4 ${retryingLifecycle ? "animate-spin" : ""}`} />
-              Retry failed services
-            </button>
-          </div>
-          <div className="mt-4 grid gap-2 md:grid-cols-2 xl:grid-cols-3">
-            {detail.lifecycleJob.services.map((service) => (
-              <div key={service.service} className="rounded-lg border border-amber-200 bg-white p-3 text-sm">
-                <div className="flex items-center justify-between gap-2"><strong>{service.service}</strong><StatusBadge value={service.status} /></div>
-                {service.error ? <p className="mt-2 text-xs text-red-700">{service.error}</p> : null}
-              </div>
-            ))}
+      <div className="admin-panel">
+        <div className="admin-section-title">
+          <div><h2>Effective access</h2><p>Policy results · {blocked} blocked {blocked === 1 ? "page" : "pages"} · {exceptions} mixed {exceptions === 1 ? "group" : "groups"} · {access.permissions.length} direct {access.permissions.length === 1 ? "rule" : "rules"}</p></div>
+          <div className="admin-inline">
+            <Link className="admin-link" to={base + "/services"} state={listState}>Service overrides ({access.serviceAccess.length})</Link>
+            <Link className="admin-link" to={base + "/pages"} state={listState}>Page overrides ({access.pageAccess.length})</Link>
           </div>
         </div>
-      ) : null}
-
-      <div className="grid gap-4 xl:grid-cols-3">
-        <SummaryList title="Direct permissions" items={detail.permissions.map((item) => `${item.key} (${item.effect})`)} />
-        <SummaryList title="Service access" items={detail.services.map((item) => `${item.serviceKey} (${item.status})`)} />
-        <SummaryList title="Page access" items={detail.pages.map((item) => `${item.pageKey} (${item.status})`)} />
+        {controls}
+        {(showAll ? visible : visible.slice(0, 3)).map((row) =>
+          <div key={row.key} className="access-row summary-row" data-access-key={row.key}>
+            <div className="access-name"><strong>{row.name}</strong><small>{row.category}</small></div>
+            <EffectiveResult row={row} data={access} scope="overview" expanded />
+            <Link className="admin-link" state={listState} to={base + "/permissions?group=" + encodeURIComponent(row.key)}>
+              Review permissions <ArrowRight size={14} />
+            </Link>
+          </div>)}
+        {visible.length > 3 && <button className="admin-link show-more" type="button" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+          {showAll ? "Show fewer pages" : "Show all " + visible.length + " matching pages"}
+        </button>}
       </div>
-
-      <div className="settings-panel">
-        <h2 className="text-lg font-semibold text-slate-950">Audit log</h2>
-        <div className="mt-3 space-y-3">
-          {detail.auditLogs.length ? detail.auditLogs.map((log) => (
-            <button key={log.id} className="w-full rounded-lg border border-slate-200 p-3 text-left text-sm transition hover:border-cyan-200 hover:bg-cyan-50" type="button" onClick={() => setExpandedLogId((current) => current === log.id ? "" : log.id)}>
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <strong>{log.action}</strong>
-                  <div className="text-slate-500">{new Date(log.createdAt).toLocaleString()}</div>
-                </div>
-                <ChevronDown className={`h-4 w-4 text-slate-400 transition ${expandedLogId === log.id ? "rotate-180" : ""}`} />
-              </div>
-              {expandedLogId === log.id ? (
-                <pre className="mt-3 max-h-44 overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-50">{JSON.stringify(log.details || {}, null, 2)}</pre>
-              ) : null}
-            </button>
-          )) : <p className="text-sm text-slate-500">No audit events for this user.</p>}
+      {detail.canViewAudit && <div className="admin-panel">
+        <div className="admin-section-title"><h2>Recent audit events</h2>
+          <Link className="admin-link" state={listState} to={base + "/audit"}>View history <ArrowRight size={14} /></Link>
         </div>
-      </div>
-      <ConfirmDialog
-        open={confirmDelete}
-        title={isDeletionPending(detail.user) ? "Remove pending user?" : "Delete this user?"}
-        description={deleteDescription(detail.user)}
-        confirmLabel={isDeletionPending(detail.user) ? "Remove user" : "Delete user"}
-        tone="danger"
-        busy={deleting}
-        onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => void deleteUser()}
-      />
-    </section>
+        <AuditList logs={latest} userListKey={listState.userListKey} />
+      </div>}
+      {restrictions.canDelete && <details className="admin-panel account-danger">
+        <summary>Danger zone</summary>
+        <p>{pending ? "Local removal cannot confirm cleanup in other services." : "Deletion revokes sessions and starts cleanup across connected services."}</p>
+        <button className="danger-button" type="button" onClick={() => setConfirm("delete")} disabled={busy || !!error}>
+          <Trash2 size={15} /> {pending ? "Force local removal" : "Delete user"}
+        </button>
+      </details>}
+      <ConfirmDialog open={!!confirm} busy={busy} tone="danger"
+        title={retry ? "Retry deletion?" : pending ? "Force local removal?" : "Delete this user?"}
+        description={user.name + " · " + user.email + ". " + (retry
+          ? "Retry cleanup across all connected services. The account will be removed when all services confirm deletion."
+          : pending ? "Remove the blocked local account even if other services have not confirmed cleanup. Remote data may remain."
+          : "Revoke sessions and request deletion across services. The account stays blocked if cleanup is incomplete. A deletion audit record is retained.")}
+        confirmLabel={retry ? "Retry deletion" : pending ? "Remove local account" : "Delete user"}
+        onCancel={() => setConfirm(null)} onConfirm={() => { if (confirm) void run(confirm); }} />
+    </>
   );
-}
-
-function SummaryList({ title, items }: { title: string; items: string[] }) {
-  return (
-    <div className="settings-panel">
-      <h2 className="text-lg font-semibold text-slate-950">{title}</h2>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {items.length ? items.map((item) => <span key={item} className="badge-muted">{item}</span>) : <span className="text-sm text-slate-500">No direct records.</span>}
-      </div>
-    </div>
-  );
-}
-
-function isDeletionPending(user: User): boolean {
-  return user.status === "deletion_pending" || user.globalStatus === "deletion_pending";
-}
-
-function deleteDescription(user: User): string {
-  if (isDeletionPending(user)) {
-    return `This account is already blocked for deletion. This will remove the local account record for ${user.email} even if a remote lifecycle service is still failing now.`;
-  }
-  return `This will keep one deletion audit record for ${user.email}, revoke sessions, remove provider links, and delete the user account.`;
 }

@@ -27,6 +27,7 @@ export interface User {
   services?: string[];
   pages?: string[];
   mailAccount?: MailAccount | null;
+  mailCount?: number;
   mailAddress?: string | null;
   mailStatus?: MailStatus | string | null;
 }
@@ -60,10 +61,16 @@ export interface AdminStats {
   superAdminUsers: number;
   ownerUsers: number;
   usersWithMailAccounts: number;
+  totalMailAccounts: number;
+  usersWithoutMailAccounts: number;
+  pendingDeletionUsers: number;
+  roleEvents: number | null;
+  roleEventsFrom: string;
+  canViewAudit: boolean;
   enabledServicesCount: number;
   storageUsageMb: number;
   recentAuditLogs: AuditLog[];
-  mailAdminSyncStatus: { lastSyncedAt: string; details: unknown } | null;
+  mailAdminSyncStatus: { lastSyncedAt: string; source: string; details: unknown } | null;
 }
 
 export interface PermissionDefinition {
@@ -117,6 +124,8 @@ export interface MailAccount {
 export interface AuditLog {
   id: string;
   actorUserId: string | null;
+  actorName?: string | null;
+  targetName?: string | null;
   targetUserId: string | null;
   action: string;
   resourceType: string | null;

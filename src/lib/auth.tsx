@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { apiRequest } from "./api";
+import { requestSession } from "./accountRequest";
 import type { User } from "./types";
 
 interface AuthContextValue {
@@ -27,8 +28,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
-      const body = await apiRequest<{ user: User }>("/api/auth/me");
-      setUser(body.user);
+      setUser(await requestSession("/api/auth/me"));
     } catch {
       setUser(null);
     } finally {
@@ -41,25 +41,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(async (payload: { email: string; password: string }) => {
-    const body = await apiRequest<{ user: User }>("/api/auth/login", {
+    const account = await requestSession("/api/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    setUser(body.user);
-    return body.user;
+    setUser(account);
+    return account;
   }, []);
 
   const register = useCallback(async (payload: Parameters<AuthContextValue["register"]>[0]) => {
-    const body = await apiRequest<{ user: User }>("/api/auth/register", {
+    const account = await requestSession("/api/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    setUser(body.user);
-    return body.user;
+    setUser(account);
+    return account;
   }, []);
 
   const logout = useCallback(async () => {
-    await apiRequest<{ ok: true }>("/api/auth/logout", { method: "POST" }).catch(() => ({ ok: true }));
+    const result = await apiRequest<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
+    if (!result?.ok) throw new Error("Sign-out could not be confirmed.");
     setUser(null);
   }, []);
 

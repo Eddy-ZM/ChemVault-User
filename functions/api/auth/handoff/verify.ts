@@ -1,6 +1,9 @@
 import { getUserById, toPublicUser } from "../../../_shared/db";
+import { qtmAccessActive } from "../../../_shared/qtmSession";
 import {
   parseUserSystemHandoffAudience,
+  qtmAudience,
+  qtmStatusProof,
   uomMailSystemAudience,
   uomMailSystemFullAccessPermission,
   uomMailSystemPermission,
@@ -26,6 +29,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
     }
 
     const audience = parseUserSystemHandoffAudience(audienceValues[0] || null);
+    if (audience === qtmAudience && url.searchParams.size !== 1) {
+      throw new ApiError("VALIDATION_ERROR", "QTM verification only accepts the audience parameter.", 400);
+    }
     const permission = permissionValues[0] || null;
     const isUomMailSystemPermission =
       permission === uomMailSystemPermission || permission === uomMailSystemFullAccessPermission;
@@ -44,6 +50,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
     const user = await getUserById(env.DB, payload.sub);
     if (!user || !isUserActive(user)) {
       throw new ApiError("UNAUTHORIZED", "User System user is not active.", 401);
+    }
+    if (audience === qtmAudience) {
+      if (!payload.sessionTag || !(await qtmAccessActive(env, user, payload.sessionTag))) {
+        throw new ApiError("FORBIDDEN", "QTM access is restricted.", 403);
+      }
+      return jsonResponse(request, {
+        user: { id: user.id },
+        access: { allowed: true, proof: await qtmStatusProof(env, payload) },
+        handoff: { audience, state: payload.state, expiresAt: payload.exp },
+      }, { headers: { "Cache-Control": "no-store" } });
     }
 
     const access = permission

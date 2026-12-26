@@ -32,8 +32,8 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   if (!response.ok) {
     const errorBody = body as ApiErrorPayload | null;
     throw new ApiClientError(
-      errorBody?.error.code || "INTERNAL_ERROR",
-      errorBody?.error.message || `Request failed with ${response.status}.`,
+      errorBody?.error?.code || "INTERNAL_ERROR",
+      errorBody?.error?.message || `Request failed with ${response.status}.`,
       response.status,
     );
   }

@@ -9,7 +9,7 @@ interface ModalProps {
   title: string;
   description?: string;
   onClose: () => void;
-  children: ReactNode;
+  children?: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
 }
@@ -34,7 +34,8 @@ export function Modal({ open, title, description, onClose, children, footer, siz
     if (!open) return undefined;
 
     const panel = panelRef.current;
-    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const active = document.activeElement;
+    const previouslyFocused = active?.shadowRoot?.activeElement ?? active;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
@@ -48,6 +49,8 @@ export function Modal({ open, title, description, onClose, children, footer, siz
     ].join(",");
 
     const focusInitialControl = () => {
+      // The user may have focused another field while the first frame was pending.
+      if (panel?.contains(document.activeElement)) return;
       const autofocusTarget = panel?.querySelector<HTMLElement>("[autofocus]");
       const firstFormControl = panel?.querySelector<HTMLElement>(
         "input:not([disabled]),select:not([disabled]),textarea:not([disabled])",
@@ -58,6 +61,9 @@ export function Modal({ open, title, description, onClose, children, footer, siz
 
     const animationFrame = window.requestAnimationFrame(focusInitialControl);
     const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (dialogs[dialogs.length - 1] !== panel) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onCloseRef.current();
@@ -66,7 +72,7 @@ export function Modal({ open, title, description, onClose, children, footer, siz
 
       if (event.key !== "Tab" || !panel) return;
       const focusable = Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector)).filter(
-        (element) => !element.hidden && element.getAttribute("aria-hidden") !== "true",
+        (element) => !element.hidden && element.getClientRects().length > 0 && element.getAttribute("aria-hidden") !== "true",
       );
 
       if (focusable.length === 0) {
@@ -90,7 +96,9 @@ export function Modal({ open, title, description, onClose, children, footer, siz
       window.cancelAnimationFrame(animationFrame);
       document.removeEventListener("keydown", handleKey);
       document.body.style.overflow = previousOverflow;
-      previouslyFocused?.focus({ preventScroll: true });
+      if (previouslyFocused instanceof HTMLElement && previouslyFocused.isConnected) {
+        previouslyFocused.focus({ preventScroll: true });
+      }
     };
   }, [open]);
 
@@ -121,7 +129,7 @@ export function Modal({ open, title, description, onClose, children, footer, siz
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="max-h-[calc(100vh-13rem)] overflow-auto p-5">{children}</div>
+        {children ? <div className="modal-content" tabIndex={0} role="region" aria-label={title}>{children}</div> : null}
         {footer ? <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-4">{footer}</div> : null}
       </div>
     </div>,
@@ -169,10 +177,6 @@ export function ConfirmDialog({
           </button>
         </>
       }
-    >
-      <div className={tone === "danger" ? "rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800" : "rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600"}>
-        {description}
-      </div>
-    </Modal>
+    />
   );
 }

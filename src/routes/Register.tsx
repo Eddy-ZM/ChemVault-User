@@ -1,16 +1,16 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { ArrowLeft, UserPlus } from "lucide-react";
+import { UserPlus } from "lucide-react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ApiClientError, apiRequest } from "../lib/api";
+import { apiRequest } from "../lib/api";
+import { accountError } from "../lib/accountRequest";
 import { useAuth } from "../lib/auth";
 import { isEmail, passwordError, required } from "../lib/validators";
-import { BrandLogo } from "../components/BrandLogo";
-import { UserSystemFooter } from "../components/UserSystemFooter";
+import { PublicPage } from "../components/Suite";
 import { ButtonSpinner } from "../components/UiPrimitives";
 import { AgreementModal, type AgreementKind } from "../components/LegalAgreement";
 import { TurnstileWidget } from "../components/TurnstileWidget";
 import { OAuthButtonGroup } from "../components/OAuthButtonGroup";
-import { getSafeReturnTo, navigateToReturnTo } from "../lib/returnTo";
+import { navigateToReturnTo, signInContext } from "../lib/returnTo";
 
 interface RegisterOptions {
   turnstile: {
@@ -21,31 +21,31 @@ interface RegisterOptions {
 }
 
 const defaultRegisterOptions: RegisterOptions = {
-  turnstile: { siteKey: null, required: false, action: "register_email" },
+  turnstile: { siteKey: null, required: true, action: "register_email" },
 };
 
 function normalizeRegisterOptions(options: RegisterOptions | null | undefined): RegisterOptions {
-  return {
-    turnstile: {
-      ...defaultRegisterOptions.turnstile,
-      ...(options?.turnstile ?? {}),
-    },
-  };
+  const settings = options?.turnstile;
+  if (typeof settings?.required !== "boolean" || settings.action !== "register_email") return defaultRegisterOptions;
+  return { turnstile: { ...settings, siteKey: typeof settings.siteKey === "string" ? settings.siteKey.trim() : null } };
 }
 
 export function Register() {
   const { register, loading, user } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const returnTo = getSafeReturnTo(searchParams.get("returnTo"));
+  const { returnTo, productName } = signInContext(searchParams.get("returnTo"));
   const returnToQuery = `?returnTo=${encodeURIComponent(returnTo)}`;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [agreementOpen, setAgreementOpen] = useState<AgreementKind | null>(null);
   const [turnstileToken, setTurnstileToken] = useState("");
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [checkingOptions, setCheckingOptions] = useState(true);
+  const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [registerOptions, setRegisterOptions] = useState<RegisterOptions>(defaultRegisterOptions);
 
+  // A verified session drives the redirect for both form and existing sign-ins.
   useEffect(() => {
     if (!loading && user) {
       navigateToReturnTo(returnTo, navigate);
@@ -53,12 +53,17 @@ export function Register() {
   }, [loading, navigate, returnTo, user]);
 
   useEffect(() => {
-    void apiRequest<RegisterOptions>("/api/auth/register-options")
-      .then((options) => setRegisterOptions(normalizeRegisterOptions(options)))
-      .catch(() => {
-        setRegisterOptions({ turnstile: { siteKey: null, required: true, action: "register_email" } });
+    let current = true;
+    void apiRequest<RegisterOptions>("/api/auth/register-options", { signal: AbortSignal.timeout(15_000) })
+      .then(normalizeRegisterOptions)
+      .catch(() => defaultRegisterOptions)
+      .then((options) => {
+        if (!current) return;
+        setRegisterOptions(options);
+        setCheckingOptions(false);
       });
-  }, []);
+    return () => { current = false; };
+  }, [optionsAttempt]);
 
   const resetTurnstile = useCallback(() => {
     setTurnstileToken("");
@@ -77,6 +82,7 @@ export function Register() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (checkingOptions || emailRegistrationUnavailable || busy || loading) return;
     setError("");
     const form = new FormData(event.currentTarget);
     const name = String(form.get("name") || "");
@@ -106,9 +112,8 @@ export function Register() {
         fieldOfInterest: String(form.get("fieldOfInterest") || ""),
         turnstileToken,
       });
-      navigateToReturnTo(returnTo, navigate);
     } catch (err) {
-      setError(err instanceof ApiClientError ? err.message : "Registration failed.");
+      setError(accountError(err, "register"));
       resetTurnstile();
     } finally {
       setBusy(false);
@@ -116,117 +121,113 @@ export function Register() {
   }
 
   return (
-    <main className="auth-page">
-      <form className="auth-card auth-card-wide" onSubmit={handleSubmit}>
-        <Link className="auth-brand-link" to="/">
-          <ArrowLeft className="h-4 w-4" />
-          <BrandLogo compact title="ChemVault User Center" subtitle="Account enrollment" />
-        </Link>
-        <div>
+    <PublicPage className="auth-page" next={returnToQuery}>
+      <section className="auth-card auth-card-wide">
+        <header className="auth-heading">
           <h1>Create account</h1>
-          <p>Set up your ChemVault profile for research tools, usage history, and future billing.</p>
-        </div>
-        <OAuthButtonGroup returnTo={returnTo} />
-        <div className="flex items-center gap-3 text-xs font-semibold uppercase tracking-[0.08em] text-slate-400">
-          <span className="h-px flex-1 bg-slate-200" />
-          or create with email
-          <span className="h-px flex-1 bg-slate-200" />
-        </div>
-        {error ? <div className="alert-error">{error}</div> : null}
-        <div className="form-grid">
-          <label>
-            Name
-            <input name="name" autoComplete="name" required />
-          </label>
-          <label>
-            Email
-            <input name="email" autoComplete="email" type="email" required />
-          </label>
-          <label>
-            Password
-            <input name="password" autoComplete="new-password" minLength={8} type="password" required />
-          </label>
-          <label>
-            Confirm Password
-            <input name="confirmPassword" autoComplete="new-password" minLength={8} type="password" required />
-          </label>
-          <label>
-            Institution / University
-            <input name="institution" autoComplete="organization" />
-          </label>
-          <label>
-            Field of Interest
-            <select name="fieldOfInterest">
-              <option value="">Select field</option>
-              <option>Chemistry</option>
-              <option>Computer Science</option>
-              <option>Biology</option>
-              <option>Materials Science</option>
-              <option>Pharmaceutical Science</option>
-            </select>
-          </label>
-        </div>
-        <label className="checkbox-label">
-          <input name="terms" type="checkbox" />
-          <span>
-            I agree to the{" "}
-            <button className="legal-inline-link" type="button" onClick={() => setAgreementOpen("terms")}>
-              Terms of Service
-            </button>{" "}
-            and{" "}
-            <button className="legal-inline-link" type="button" onClick={() => setAgreementOpen("privacy")}>
-              Privacy Policy
-            </button>
-            .
-          </span>
-        </label>
-        <p className="text-xs leading-5 text-slate-500">
-          By creating an account, you agree to the{" "}
-          <Link className="font-semibold text-blue-700" to="/terms">Terms of Service</Link>{" "}
-          and acknowledge the{" "}
-          <Link className="font-semibold text-blue-700" to="/privacy">Privacy Policy</Link>.
-          Continuing with a third-party sign-in provider creates or signs into a ChemVault main account under the same
-          terms.
-        </p>
-        {registerOptions.turnstile.required ? (
-          registerOptions.turnstile.siteKey ? (
-            <TurnstileWidget
-              key={turnstileResetKey}
-              siteKey={registerOptions.turnstile.siteKey}
-              action={registerOptions.turnstile.action}
-              onVerify={handleTurnstileVerify}
-              onExpire={resetTurnstile}
-              onError={handleTurnstileError}
-            />
-          ) : (
-            <div className="alert-error">
-              Email registration is temporarily unavailable because Cloudflare verification is not configured.
+          <p>{productName ? `Create a ChemVault account to continue to ${productName}.` : "Use your email or a sign-in provider to set up your ChemVault profile."}</p>
+        </header>
+        <div className="auth-grid">
+          <form className="auth-fields" onSubmit={handleSubmit} aria-busy={busy}>
+            <div className="form-grid">
+              <label>
+                Name
+                <input name="name" autoComplete="name" required />
+              </label>
+              <label>
+                Email
+                <input name="email" autoComplete="email" type="email" required />
+              </label>
+              <label>
+                Password
+                <input name="password" autoComplete="new-password" minLength={8} type="password" aria-describedby="password-hint" required />
+                <span id="password-hint" className="inline-help">At least 8 characters</span>
+              </label>
+              <label>
+                Confirm password
+                <input name="confirmPassword" autoComplete="new-password" minLength={8} type="password" required />
+              </label>
+              <label>
+                Institution (optional)
+                <input name="institution" autoComplete="organization" />
+              </label>
+              <label>
+                Field of interest (optional)
+                <select name="fieldOfInterest">
+                  <option value="">Select field</option>
+                  <option>Chemistry</option>
+                  <option>Computer Science</option>
+                  <option>Biology</option>
+                  <option>Materials Science</option>
+                  <option>Pharmaceutical Science</option>
+                </select>
+              </label>
             </div>
-          )
-        ) : (
-          <div className="alert-info">Cloudflare human verification is skipped in local development.</div>
-        )}
-        <button className="primary-button w-full justify-center" disabled={busy || emailRegistrationUnavailable} type="submit">
-          {busy ? (
-            <ButtonSpinner label="Creating account..." />
-          ) : (
-            <>
-              <UserPlus className="h-4 w-4" />
-              Create account
-            </>
-          )}
-        </button>
-        <p className="text-center text-sm text-slate-500">
-          Already registered?{" "}
-          <Link className="font-semibold text-blue-700" to={`/login${returnToQuery}`}>
-            Login
-          </Link>
-        </p>
-      </form>
-      <UserSystemFooter compact />
+            <div className="checkbox-label">
+              <input id="terms" name="terms" type="checkbox" aria-labelledby="agreement-label" />
+              <span id="agreement-label">
+                <label htmlFor="terms">I agree to the </label>
+                <button className="legal-inline-link" type="button" onClick={() => setAgreementOpen("terms")}>Terms of Service</button>
+                {" "}and{" "}
+                <button className="legal-inline-link" type="button" onClick={() => setAgreementOpen("privacy")}>Privacy Policy</button>.
+              </span>
+            </div>
+            {checkingOptions ? <p role="status" className="inline-help">Checking registration options…</p> : registerOptions.turnstile.required ? (
+              registerOptions.turnstile.siteKey ? (
+                <TurnstileWidget
+                  key={turnstileResetKey}
+                  siteKey={registerOptions.turnstile.siteKey}
+                  action={registerOptions.turnstile.action}
+                  onVerify={handleTurnstileVerify}
+                  onExpire={resetTurnstile}
+                  onError={handleTurnstileError}
+                />
+              ) : (
+                <div className="alert-error" role="alert">
+                  <p>We couldn’t load email verification. Your entries are still here. Check your connection or choose another sign-in method.</p>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => {
+                      setCheckingOptions(true);
+                      setOptionsAttempt((value) => value + 1);
+                    }}
+                  >
+                    Retry verification
+                  </button>
+                </div>
+              )
+            ) : (
+              <p className="inline-help">Local development · Cloudflare verification is not required.</p>
+            )}
+            {error ? <div className="alert-error" role="alert">{error}</div> : null}
+            <button className="primary-button" disabled={busy || checkingOptions || emailRegistrationUnavailable || loading} type="submit">
+              {busy ? (
+                <ButtonSpinner label="Creating account..." />
+              ) : (
+                <>
+                  <UserPlus className="h-4 w-4" />
+                  Create account
+                </>
+              )}
+            </button>
+            <p className="auth-alternative">
+              Already registered? <Link to={`/login${returnToQuery}`}>Sign in</Link>
+            </p>
+          </form>
+          <fieldset className="provider-options" disabled={busy || loading}>
+            <legend>Other ways to join</legend>
+            <OAuthButtonGroup returnTo={returnTo} />
+            <p className="auth-terms">
+              Continuing with a provider creates or signs in to your account. You agree to
+              the <Link to="/terms">Terms of Service</Link> and acknowledge the <Link to="/privacy">Privacy Policy</Link>.
+            </p>
+          </fieldset>
+        </div>
+      </section>
       {agreementOpen ? (
         <AgreementModal kind={agreementOpen} open={Boolean(agreementOpen)} onClose={() => setAgreementOpen(null)} />
       ) : null}
-    </main>
+    </PublicPage>
   );
 }

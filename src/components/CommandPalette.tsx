@@ -1,30 +1,30 @@
+import { hasConsoleRole } from "../../functions/_shared/accessPolicy";
 import { useEffect, useMemo, useState } from "react";
-import { CreditCard, KeyRound, LayoutDashboard, LockKeyhole, Mail, Network, Search, Shield, UserRound, UsersRound } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { CreditCard, LayoutDashboard, LockKeyhole, Mail, Network, Search, UserRound } from "lucide-react";
+import { adminLinks } from "../lib/adminLinks";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Modal } from "./Modal";
 import { useAuth } from "../lib/auth";
 
 const baseCommands = [
-  { label: "Dashboard", path: "/dashboard", icon: LayoutDashboard, keywords: "home usage services" },
+  { label: "Account overview", path: "/dashboard", icon: LayoutDashboard, keywords: "dashboard home usage services" },
   { label: "Profile settings", path: "/settings/profile", icon: UserRound, keywords: "name avatar institution bio" },
   { label: "Security settings", path: "/settings/security", icon: LockKeyhole, keywords: "password devices delete account" },
-  { label: "Plan settings", path: "/settings/plan", icon: CreditCard, keywords: "billing subscription stripe" },
+  { label: "Plan and usage", path: "/settings/plan", icon: CreditCard, keywords: "limits storage credits" },
   { label: "Connected services", path: "/services", icon: Network, keywords: "access product extract files molecule notif" },
 ];
 
 const adminCommands = [
-  { label: "Admin dashboard", path: "/admin", icon: Shield, keywords: "stats audit console" },
-  { label: "User management", path: "/admin/users", icon: UsersRound, keywords: "roles status users" },
-  { label: "Permission center", path: "/admin/permissions", icon: KeyRound, keywords: "permissions policies grants" },
-  { label: "Mail accounts", path: "/admin/mail", icon: Mail, keywords: "mailbox alias quota send receive" },
-  { label: "Mail admin sync", path: "/admin/mail-sync", icon: Mail, keywords: "super admin import mail system" },
+  ...adminLinks.map(({ to, ...item }) => ({ ...item, path: to })),
+  { label: "Mail sync", path: "/admin/mail-sync", icon: Mail, keywords: "manual import mail system" },
 ];
 
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const { state } = useLocation();
   const [query, setQuery] = useState("");
-  const isAdmin = user?.role === "admin" || ["admin", "super_admin", "owner"].includes(user?.systemRole || "");
+  const isAdmin = hasConsoleRole(user?.role, user?.systemRole);
   const commands = isAdmin ? [...baseCommands, ...adminCommands] : baseCommands;
 
   useEffect(() => {
@@ -38,16 +38,16 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   }, [commands, query]);
 
   function select(path: string) {
-    navigate(path);
+    navigate(path, { state: path === "/admin/users" ? { userListKey: state?.userListKey } : undefined });
     onOpenChange(false);
   }
 
   return (
-    <Modal open={open} title="Command center" description="Search pages and admin tools." onClose={() => onOpenChange(false)} size="md">
+    <Modal open={open} title="Find a page" description={isAdmin ? "Search User Center pages and admin tools." : "Search your User Center pages."} onClose={() => onOpenChange(false)} size="md">
       <label className="relative">
         <Search className="pointer-events-none absolute left-3 top-[38px] h-4 w-4 text-slate-400" />
         Search
-        <input className="pl-9" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="users, permissions, mail..." />
+        <input className="pl-9" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Profile, security, services…" aria-label="Search account pages" />
       </label>
       <div className="mt-4 grid gap-2">
         {filtered.map((command) => (
@@ -66,7 +66,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
             </span>
           </button>
         ))}
-        {!filtered.length ? <p className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">No command matches your search.</p> : null}
+        {!filtered.length ? <p role="status" className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">No pages match your search.</p> : null}
       </div>
     </Modal>
   );

@@ -1,118 +1,104 @@
 import { useEffect, useState } from "react";
-import { Activity, ChevronDown, KeyRound, Mail, RefreshCw, ShieldCheck, UsersRound } from "lucide-react";
+import { ArrowRight, ChevronRight, Clock3, Mail, RefreshCw, ShieldCheck, UsersRound } from "lucide-react";
 import { Link } from "react-router-dom";
-import { StatCard } from "../components/StatCard";
+import { LoadingBlock } from "../components/UiPrimitives";
+import { AuditList } from "../components/AuditList";
+import { formatUtc } from "../lib/adminAudit";
 import { ApiClientError, apiRequest } from "../lib/api";
 import type { AdminStats } from "../lib/types";
-import { LoadingBlock } from "../components/UiPrimitives";
-import { useToast } from "../components/Toast";
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function validTotals(stats: AdminStats) {
+  if (!stats || ![stats.totalUsers, stats.activeUsers, stats.proUsers, stats.pendingDeletionUsers,
+    stats.adminUsers, stats.superAdminUsers, stats.ownerUsers, stats.totalMailAccounts, stats.usersWithMailAccounts,
+    stats.usersWithoutMailAccounts, stats.enabledServicesCount].every(isCount) ||
+      !Number.isFinite(stats.storageUsageMb) || typeof stats.canViewAudit !== "boolean") return false;
+  if (!stats.canViewAudit) return true;
+  return Array.isArray(stats.recentAuditLogs) && isCount(stats.roleEvents) && typeof stats.roleEventsFrom === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(stats.roleEventsFrom) && Number.isFinite(Date.parse(stats.roleEventsFrom)) &&
+    new Date(stats.roleEventsFrom).toISOString().slice(0, 10) === stats.roleEventsFrom;
+}
 
 export function AdminPanel() {
-  const { notify } = useToast();
-  const [stats, setStats] = useState<AdminStats | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [expandedLogId, setExpandedLogId] = useState("");
+  const [stats, setStats] = useState<AdminStats>();
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
-
-  async function load(showToast = false) {
-    try {
-      setLoading(true);
-      const body = await apiRequest<{ stats: AdminStats }>("/api/admin/stats");
-      setStats(body.stats);
-      setError("");
-      if (showToast) notify({ title: "Admin dashboard refreshed", tone: "success" });
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "Admin stats failed to load.";
-      setError(message);
-      notify({ title: "Admin stats failed to load", description: message, tone: "error" });
-    } finally {
-      setLoading(false);
-    }
-  }
-
   useEffect(() => {
-    void load();
-  }, []);
+    const controller = new AbortController();
+    setError("");
+    setStats(undefined);
+    apiRequest<{ stats: AdminStats }>("/api/admin/stats", { signal: controller.signal }).then(({ stats }) => {
+      if (controller.signal.aborted) return;
+      if (!validTotals(stats)) throw new Error("Invalid totals");
+      setStats(stats);
+    }).catch((err) => {
+      if (!controller.signal.aborted) setError(err instanceof ApiClientError ? err.message : "Account totals could not be read. Check your connection and retry.");
+    });
+    return () => controller.abort();
+  }, [attempt]);
 
+  const sync = stats?.mailAdminSyncStatus;
+  const syncCounts = sync?.details as { created?: number; updated?: number; skipped?: number } | null;
+  const syncSource = sync?.source === "mail_system_manual" ? "Manual import" : sync?.source === "mail_system" ? "Mail system" : "Unknown source";
+  const syncTime = typeof sync?.lastSyncedAt === "string" ? formatUtc(sync.lastSyncedAt) : "Unknown";
+  const metrics = stats && [
+    { icon: UsersRound, label: "Users", count: stats.totalUsers, to: "/admin/users?excludeDeleted=1", note: stats.proUsers + " with the Pro role" },
+    { icon: ShieldCheck, label: "Active users", count: stats.activeUsers, to: "/admin/users?status=active", note: "Account and global status active" },
+    { icon: Mail, label: "Mailboxes", count: stats.totalMailAccounts, to: "/admin/mail", note: "Excludes deleted users and mailboxes" },
+    { icon: UsersRound, label: "Users with mail", count: stats.usersWithMailAccounts, to: "/admin/users?mail=assigned", note: "Each linked user counted once" },
+  ];
   return (
-    <section className="page-section">
-      <div className="section-heading">
-        <div>
-          <p className="label">Admin Console</p>
-          <h1>ChemVault identity control plane</h1>
+    <section className="page-section admin-overview">
+      <div className="admin-section-title">
+        <div><h1>Admin overview</h1><p>Accounts, access and recent activity</p></div>
+        <div className="admin-inline">
+          {stats?.canViewAudit && <Link className="admin-link" to="/admin/audit"><Clock3 size={15} /> Audit</Link>}
+          <button className="secondary-button" type="button" onClick={() => setAttempt(attempt + 1)} disabled={!stats && !error}>
+            <RefreshCw size={15} />{error ? "Retry" : "Refresh"}
+          </button>
         </div>
-        <button className="secondary-button" type="button" onClick={() => void load(true)} disabled={loading}>
-          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
       </div>
-      {error ? <div className="alert-error">{error}</div> : null}
-
-      <div className="grid gap-4 lg:grid-cols-4">
-        <StatCard icon={UsersRound} label="Total users" value={`${stats?.totalUsers ?? 0}`} />
-        <StatCard icon={ShieldCheck} label="Active users" value={`${stats?.activeUsers ?? 0}`} />
-        <StatCard icon={KeyRound} label="Admins / Supers" value={`${stats?.adminUsers ?? 0} / ${stats?.superAdminUsers ?? 0}`} />
-        <StatCard icon={Mail} label="Mail accounts" value={`${stats?.usersWithMailAccounts ?? 0}`} />
-      </div>
-
-      <div className="grid gap-4 xl:grid-cols-[1.15fr_0.85fr]">
-        <div className="settings-panel">
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-950">Control areas</h2>
-              <p className="text-sm text-slate-500">Manage identity, permission, mail, and service access from the main system.</p>
+      {error ? <p role="alert" className="admin-notice danger">{error}</p> :
+        !stats ? <LoadingBlock label="Loading account totals…" /> : <>
+          <div className="admin-panel admin-metrics">
+            {metrics?.map(({ icon: Icon, count, label, note, to }) =>
+              <Link to={to} key={label}>
+                <span><Icon size={16} />{label}</span>
+                <strong>{count.toLocaleString()}</strong>
+                <small>{note}</small>
+              </Link>)}
+          </div>
+          <div className="overview-sections">
+            <div className="admin-panel overview-links">
+              <h2>Items to review</h2>
+              <Link to="/admin/users?mail=unassigned"><span>Users without a mailbox</span><strong>{stats.usersWithoutMailAccounts}</strong><ChevronRight size={16} /></Link>
+              <Link to="/admin/users?status=deletion_pending"><span>Pending deletion</span><strong>{stats.pendingDeletionUsers}</strong><ChevronRight size={16} /></Link>
+              {stats.canViewAudit && stats.roleEvents !== null &&
+                <Link to={"/admin/audit?event=roles&from=" + stats.roleEventsFrom}><span>Role events · last 7 days</span><strong>{stats.roleEvents}</strong><ChevronRight size={16} /></Link>}
+              <Link to="/admin/mail-sync"><div><span>Last mail sync</span>
+                {sync !== null && <small>{syncSource}
+                  {isCount(syncCounts?.created) && isCount(syncCounts.updated) && isCount(syncCounts.skipped) ?
+                    " · " + syncCounts.created + " created, " + syncCounts.updated + " updated, " + syncCounts.skipped + " skipped" : " · Result unavailable"}</small>}</div>
+                <span>{sync === null ? "No recorded run" : syncTime}</span><ChevronRight size={16} /></Link>
+            </div>
+            <div className="admin-panel overview-links">
+              <h2>System roles</h2>
+              {[["admin", "Admin", stats.adminUsers], ["super_admin", "Super admin", stats.superAdminUsers], ["owner", "Owner", stats.ownerUsers]].map(([role, label, count]) =>
+                <Link key={role} to={"/admin/users?excludeDeleted=1&systemRole=" + role}><span>{label}</span><strong>{count}</strong><ChevronRight size={16} /></Link>)}
+              <p>{stats.enabledServicesCount.toLocaleString()} active service {stats.enabledServicesCount === 1 ? "override" : "overrides"} · {stats.storageUsageMb.toLocaleString()} MB recorded storage</p>
             </div>
           </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            {[
-              { to: "/admin/users", title: "User management", text: "Roles, status, details, and quick access to user permissions." },
-              { to: "/admin/permissions", title: "Permission center", text: "Global permission definitions grouped by service area." },
-              { to: "/admin/mail", title: "Mail accounts", text: "Assign ChemVault mailboxes, aliases, quota, and send/receive flags." },
-              { to: "/admin/mail-sync", title: "Mail admin sync", text: "Import mail super/admin users into the main account system." },
-            ].map((item) => (
-              <Link key={item.to} to={item.to} className="rounded-lg border border-slate-200 bg-white p-4 transition hover:border-cyan-300">
-                <h3 className="font-semibold text-slate-950">{item.title}</h3>
-                <p className="mt-2 text-sm text-slate-600">{item.text}</p>
-              </Link>
-            ))}
-          </div>
-        </div>
-
-        <div className="settings-panel">
-          <div className="mb-4 flex items-center gap-2">
-            <Activity className="h-5 w-5 text-cyan-700" />
-            <h2 className="text-lg font-semibold text-slate-950">Recent audit logs</h2>
-          </div>
-          {loading ? <LoadingBlock label="Loading audit events..." /> : <div className="space-y-3">
-            {(stats?.recentAuditLogs || []).length ? (
-              stats?.recentAuditLogs.map((log) => (
-                <button key={log.id} className="w-full rounded-lg border border-slate-200 p-3 text-left text-sm transition hover:border-cyan-200 hover:bg-cyan-50" type="button" onClick={() => setExpandedLogId((current) => current === log.id ? "" : log.id)}>
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <div className="font-medium text-slate-950">{log.action}</div>
-                      <div className="mt-1 text-slate-500">{new Date(log.createdAt).toLocaleString()}</div>
-                    </div>
-                    <ChevronDown className={`h-4 w-4 text-slate-400 transition ${expandedLogId === log.id ? "rotate-180" : ""}`} />
-                  </div>
-                  {expandedLogId === log.id ? (
-                    <pre className="mt-3 max-h-40 overflow-auto rounded-lg bg-slate-950 p-3 text-xs text-slate-50">
-                      {JSON.stringify(log.details || { resourceType: log.resourceType, resourceId: log.resourceId }, null, 2)}
-                    </pre>
-                  ) : null}
-                </button>
-              ))
-            ) : (
-              <p className="text-sm text-slate-500">No audit events yet.</p>
-            )}
+          {stats.canViewAudit && <div className="admin-panel">
+            <div className="admin-section-title">
+              <h2 className="admin-inline"><Clock3 size={17} /> Recent audit events</h2>
+              <Link className="admin-link" to="/admin/audit">Search history <ArrowRight size={15} /></Link>
+            </div>
+            <AuditList logs={stats.recentAuditLogs} />
           </div>}
-          <div className="mt-4 rounded-lg border border-cyan-100 bg-cyan-50 p-3 text-sm text-cyan-900">
-            Mail sync:{" "}
-            {stats?.mailAdminSyncStatus?.lastSyncedAt
-              ? `last run ${new Date(stats.mailAdminSyncStatus.lastSyncedAt).toLocaleString()}`
-              : "not run yet"}
-          </div>
-        </div>
-      </div>
+        </>}
     </section>
   );
 }

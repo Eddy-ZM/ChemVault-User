@@ -2,7 +2,7 @@ import { completeSsoLogin } from "./externalAuth";
 import { getJwtSecret } from "./auth";
 import { getUserByEmail, getUserById, insertDefaultServices } from "./db";
 import { ApiError } from "./responses";
-import { sanitizeReturnTo } from "./returnTo";
+import { redirectToLogin, sanitizeReturnTo } from "./returnTo";
 import { randomId } from "./security";
 import type { Env, UserRow } from "./types";
 import { normalizeEmail, validateEmail } from "./validators";
@@ -84,7 +84,7 @@ export async function buildOAuthAuthorizeRedirect(input: {
   userId?: string;
 }): Promise<Response> {
   if (!hasOAuthProviderConfig(input.env, input.provider)) {
-    return redirectToLogin(input.request, `${input.provider}_not_configured`);
+    return redirectToLogin(input.request, `${input.provider}_not_configured`, input.mode === "link" ? null : input.returnTo);
   }
 
   const mode = input.mode || "login";
@@ -199,12 +199,7 @@ export function oauthFailureReason(provider: OAuthProvider, error: unknown): str
   return `${provider}_failed`;
 }
 
-export function redirectToLogin(request: Request, reason: string): Response {
-  const url = new URL(request.url);
-  url.pathname = "/login";
-  url.search = `?sso=${encodeURIComponent(reason)}`;
-  return Response.redirect(url.toString(), 302);
-}
+export { redirectToLogin };
 
 export async function signOAuthStateForTest(env: Env, state: Omit<OAuthState, "exp"> & { exp?: number }): Promise<string> {
   return await signOAuthState(env, {

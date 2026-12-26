@@ -1,12 +1,13 @@
 {
   "name": "ChemVault User Center",
   "short_name": "ChemVault User",
-  "description": "Account, profile, permissions, usage, and security management for ChemVault.",
+  "description": "Sign in to ChemVault and manage your profile, access and security.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#f5f5f7",
+  "theme_color": "#f7f8fa",
   "icons": [
+    { "src": "/cv/mark.svg", "sizes": "any", "type": "image/svg+xml" },
     {
       "src": "/assets/chemvault-icon-32.png?v=20260629d",
       "sizes": "32x32",

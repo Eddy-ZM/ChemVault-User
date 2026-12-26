@@ -9,9 +9,11 @@ import {
   verifyMailSystemPassword,
 } from "../functions/_shared/externalAuth";
 import {
+  buildOAuthAuthorizeRedirect,
   buildOAuthAuthorizationUrl,
   normalizeGoogleProfileForTest,
   normalizeMicrosoftProfileForTest,
+  redirectToLogin,
   selectGitHubVerifiedEmail,
   signOAuthStateForTest,
   linkOAuthIdentityToUserForTest,
@@ -20,6 +22,42 @@ import {
   type ProviderProfile,
 } from "../functions/_shared/oauthAuth";
 import type { Env, UserRow } from "../functions/_shared/types";
+
+describe("unavailable sign-in providers", () => {
+  const origin = "https://user.chemvault.science";
+  const files = "https://file.chemvault.science/files/?view=recent&sort=name";
+
+  it("discards unverified callback parameters on a failed sign-in", () => {
+    const callback = new Request(`${origin}/api/auth/sso/google/callback?returnTo=/settings/security&state=expired`);
+    const response = redirectToLogin(callback, "google_invalid_state");
+    expect(response.headers.get("location")).toBe(`${origin}/login?sso=google_invalid_state`);
+  });
+
+  it.each(["apple", "google", "github", "microsoft"] as const)(
+    "keeps only a validated sign-in destination when %s is unavailable",
+    async (provider) => {
+      const start = async (returnTo?: string, mode: "login" | "link" = "login") => {
+        const endpoint = new URL(`/api/auth/sso/${provider}/start`, origin);
+        if (returnTo) endpoint.searchParams.set("returnTo", returnTo);
+        const input = { env: {} as Env, request: new Request(endpoint), returnTo, mode };
+        const response = provider === "apple"
+          ? await buildAppleAuthorizeRedirect(input)
+          : await buildOAuthAuthorizeRedirect({ ...input, provider });
+        expect(response.status).toBe(302);
+        return response.headers.get("location");
+      };
+
+      const login = `${origin}/login?sso=${provider}_not_configured`;
+      for (const next of [files, "/settings/security"]) {
+        expect(await start(next)).toBe(`${login}&returnTo=${encodeURIComponent(next)}`);
+      }
+      for (const rejected of [undefined, "/dashboard", "//example.invalid", "https://example.invalid/", "http://file.chemvault.science/"]) {
+        expect(await start(rejected)).toBe(login);
+      }
+      expect(await start("/settings/security?sso=linked", "link")).toBe(login);
+    },
+  );
+});
 
 describe("external mail auth", () => {
   it("verifies the mail system SHA-256 salt-prefix password format", async () => {

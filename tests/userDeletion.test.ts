@@ -1,112 +1,75 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getUserById } from "../functions/_shared/db";
 import { runDistributedLifecycleAction } from "../functions/_shared/lifecycle";
-import { writeAuditLog } from "../functions/_shared/permissions";
 import { permanentlyDeleteUser } from "../functions/_shared/userDeletion";
-import type { Env, UserRow } from "../functions/_shared/types";
+import type { Env } from "../functions/_shared/types";
+import { createAdminDatabase } from "./helpers/adminDatabase";
 
-vi.mock("../functions/_shared/lifecycle", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../functions/_shared/lifecycle")>();
-  return {
-    ...actual,
-    runDistributedLifecycleAction: vi.fn(),
-  };
-});
+vi.mock("../functions/_shared/lifecycle", () => ({ runDistributedLifecycleAction: vi.fn() }));
 
-vi.mock("../functions/_shared/permissions", () => ({
-  writeAuditLog: vi.fn(),
-}));
+let db: ReturnType<typeof createAdminDatabase>;
 
-const targetUser: UserRow = {
-  id: "user_test",
-  email: "test@chemvault.science",
-  password_hash: "hash",
-  name: "test",
-  avatar_url: null,
-  institution: null,
-  field_of_interest: null,
-  bio: null,
-  website: null,
-  role: "admin",
-  system_role: "admin",
-  source: "admin_created",
-  global_status: "deletion_pending",
-  status: "deletion_pending",
-  created_at: "2026-07-19T00:00:00.000Z",
-  updated_at: "2026-07-19T00:00:00.000Z",
-  last_login_at: null,
-};
-
-function createEnv() {
-  const statements: Array<{ sql: string; args: unknown[] }> = [];
-  const db = {
-    prepare: vi.fn((sql: string) => ({
-      bind: (...args: unknown[]) => {
-        statements.push({ sql, args });
-        return {
-          run: vi.fn(async () => ({ success: true })),
-        };
-      },
-    })),
-    batch: vi.fn(async () => []),
-  };
-
-  return {
-    env: { DB: db as unknown as D1Database } as Env,
-    db,
-    statements,
-  };
+async function start(forceLocal = false) {
+  const adminActor = (await getUserById(db, "admin_user"))!;
+  const target = (await getUserById(db, "user_test"))!;
+  return permanentlyDeleteUser({
+    env: { DB: db } as Env,
+    request: new Request("https://local.test/api/admin/users/user_test", { method: "DELETE" }),
+    target,
+    actorUserId: adminActor.id,
+    adminActor,
+    action: "admin_delete",
+    forceLocal,
+  });
 }
 
-function mockFailedLifecycle() {
-  vi.mocked(runDistributedLifecycleAction).mockResolvedValue({
-    id: "job_failed",
-    action: "delete",
-    status: "failed",
-    results: [{ service: "files", status: "failed", error: "Service lifecycle URL is not configured." }],
-  });
+async function audit() {
+  const row = await db.prepare("SELECT action, details FROM audit_logs WHERE target_user_id = 'user_test'")
+    .first<{ action: string; details: string }>();
+  return row && { action: row.action, details: JSON.parse(row.details) };
 }
 
 describe("permanentlyDeleteUser", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
-    mockFailedLifecycle();
+    db = createAdminDatabase();
+    await db.exec(`INSERT INTO users(id,email,password_hash,name,role,system_role,status,global_status,created_at,updated_at) VALUES
+      ('admin_user','admin@example.test','','Operator','free','admin','active','active','1','1'),
+      ('user_test','target@example.test','','Subject','admin','admin','deletion_pending','deletion_pending','1','1')`);
+    vi.mocked(runDistributedLifecycleAction).mockResolvedValue({
+      id: "job_failed",
+      action: "delete",
+      status: "failed",
+      results: [{ service: "files", status: "failed", error: "Synthetic private service output." }],
+    });
   });
 
-  it("keeps the local user pending when lifecycle deletion fails without force", async () => {
-    const { env, statements } = createEnv();
+  afterEach(() => db.close());
 
-    const result = await permanentlyDeleteUser({
-      env,
-      request: new Request("https://user.chemvault.science/api/admin/users/user_test"),
-      target: targetUser,
-      actorUserId: "admin_user",
-      action: "admin_delete",
-    });
+  it("keeps the local user pending when lifecycle deletion fails without force", async () => {
+    const result = await start();
 
     expect(result.lifecycleJob.status).toBe("failed");
     expect(result.forcedLocalDeletion).toBe(false);
-    expect(statements.some((statement) => statement.sql.includes("DELETE FROM users"))).toBe(false);
-    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({ action: "user.delete.pending" }));
+    expect(await getUserById(db, "user_test")).toMatchObject({ status: "deletion_pending", global_status: "deletion_pending" });
+    expect(await audit()).toEqual({
+      action: "user.delete.pending",
+      details: { result: "pending", lifecycleJobId: "job_failed", services: [{ service: "files", status: "failed" }] },
+    });
   });
 
   it("removes a deletion-pending local user when admin force local deletion is requested", async () => {
-    const { env, statements } = createEnv();
-
-    const result = await permanentlyDeleteUser({
-      env,
-      request: new Request("https://user.chemvault.science/api/admin/users/user_test"),
-      target: targetUser,
-      actorUserId: "admin_user",
-      action: "admin_delete",
-      forceLocal: true,
-    });
+    const result = await start(true);
 
     expect(result.lifecycleJob.status).toBe("failed");
     expect(result.forcedLocalDeletion).toBe(true);
-    expect(statements.some((statement) => statement.sql.includes("DELETE FROM users"))).toBe(true);
-    expect(writeAuditLog).toHaveBeenCalledWith(expect.objectContaining({
+    expect(await getUserById(db, "user_test")).toBeNull();
+    expect(await audit()).toEqual({
       action: "user.delete.admin.force_local",
-      details: expect.objectContaining({ deletionMode: "local_hard_delete_after_lifecycle_failure" }),
-    }));
+      details: {
+        result: "success", deletionMode: "local_hard_delete_after_lifecycle_failure",
+        lifecycleJobId: "job_failed", services: [{ service: "files", status: "failed" }],
+      },
+    });
   });
 });

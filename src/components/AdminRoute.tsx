@@ -1,10 +1,14 @@
+import { hasConsoleRole } from "../../functions/_shared/accessPolicy";
+import { Suspense } from "react";
+import { LoadingBlock } from "./UiPrimitives";
 import { ShieldAlert } from "lucide-react";
-import { Outlet } from "react-router-dom";
+import { Link, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 
 export function AdminRoute() {
+  const { pathname } = useLocation();
   const { user } = useAuth();
-  const isAdmin = user?.role === "admin" || ["admin", "super_admin", "owner"].includes(user?.systemRole || "");
+  const isAdmin = hasConsoleRole(user?.role, user?.systemRole);
 
   if (!isAdmin) {
     return (
@@ -18,5 +22,18 @@ export function AdminRoute() {
     );
   }
 
-  return <Outlet />;
+  const section = pathname.split("/")[2];
+  const label: Record<string, string> = {
+    users: "Users", permissions: "Permission definitions", audit: "Audit history", mail: "Mail", "mail-sync": "Mail sync",
+  };
+  return (
+    <div className="admin-ui">
+      {section && !pathname.startsWith("/admin/users/") && <nav className="admin-breadcrumbs" aria-label="Breadcrumb">
+        <Link to="/admin">Admin overview</Link><span aria-hidden="true">/</span>
+        {section === "mail-sync" && <><Link to="/admin/mail">Mail</Link><span aria-hidden="true">/</span></>}
+        <span aria-current="page">{label[section]}</span>
+      </nav>}
+      <Suspense fallback={<LoadingBlock label="Loading admin tools…" />}><Outlet /></Suspense>
+    </div>
+  );
 }

@@ -1,6 +1,8 @@
 import { requireAdmin } from "../../../_shared/auth";
-import { permanentlyDeleteUser } from "../../../_shared/userDeletion";
-import { ApiError, handleApi, jsonResponse } from "../../../_shared/responses";
+import { assertOtherAccount, checkAccountVersion } from "../../../_shared/adminUsers";
+import { assertActorCanManageTarget } from "../../../_shared/permissions";
+import { permanentlyDeleteUser, publicLifecycleServices } from "../../../_shared/userDeletion";
+import { ApiError, handleApi, jsonResponse, readJson } from "../../../_shared/responses";
 import { getUserById } from "../../../_shared/db";
 import type { Env } from "../../../_shared/types";
 
@@ -29,19 +31,12 @@ async function loadJob(env: Env, id: string): Promise<LifecycleJobRow> {
 }
 
 function publicJob(job: LifecycleJobRow) {
-  let services: unknown[] = [];
-  try {
-    const parsed = JSON.parse(job.service_results_json || "[]");
-    if (Array.isArray(parsed)) services = parsed;
-  } catch {
-    services = [];
-  }
   return {
     id: job.id,
     action: job.action,
     subjectUserId: job.subject_user_id,
     status: job.status,
-    services,
+    services: publicLifecycleServices(job.service_results_json),
     createdAt: job.created_at,
     updatedAt: job.updated_at,
     completedAt: job.completed_at,
@@ -51,7 +46,8 @@ function publicJob(job: LifecycleJobRow) {
 export const onRequestGet: PagesFunction<Env> = async ({ env, request, params }) =>
   handleApi(request, async () => {
     await requireAdmin(env, request);
-    return jsonResponse(request, { job: publicJob(await loadJob(env, String(params.id || ""))) });
+    return jsonResponse(request, { job: publicJob(await loadJob(env, String(params.id || ""))) },
+      { headers: { "Cache-Control": "no-store" } });
   });
 
 export const onRequestPost: PagesFunction<Env> = async ({ env, request, params }) =>
@@ -64,12 +60,21 @@ export const onRequestPost: PagesFunction<Env> = async ({ env, request, params }
 
     const target = await getUserById(env.DB, previous.subject_user_id);
     if (!target) throw new ApiError("VALIDATION_ERROR", "The lifecycle subject no longer exists.", 404);
+    assertOtherAccount(actor, target);
+    assertActorCanManageTarget({ actor, target, action: "delete" });
+    if (request.body) checkAccountVersion(target, await readJson(request));
+    if (target.status !== "deletion_pending" || target.global_status !== "deletion_pending") {
+      throw new ApiError("VALIDATION_ERROR", "Only an account still pending deletion can be retried.", 409);
+    }
     const result = await permanentlyDeleteUser({
       env,
       request,
       target,
       actorUserId: actor.id,
       action: "admin_delete",
+      adminActor: actor,
+      retryJobId: previous.id,
+      forceLocal: false,
     });
 
     return jsonResponse(

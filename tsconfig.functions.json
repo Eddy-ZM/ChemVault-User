@@ -3,7 +3,7 @@
     "composite": true,
     "target": "ES2022",
     "lib": ["ES2022", "WebWorker"],
-    "types": ["@cloudflare/workers-types"],
+    "types": ["@cloudflare/workers-types", "node"],
     "skipLibCheck": true,
     "strict": true,
     "module": "ESNext",
@@ -12,6 +12,9 @@
     "esModuleInterop": true,
     "noEmit": true
   },
-  "include": ["functions", "tests"],
-  "exclude": ["tests/returnTo.test.ts", "tests/permission-display.test.ts"]
+  "include": [
+    "functions", "tests", "src/lib/adminUserList.ts", "src/lib/types.ts",
+    "src/lib/permissionDisplay.ts", "src/lib/adminAccess.ts", "src/lib/adminAudit.ts"
+  ],
+  "exclude": ["tests/returnTo.test.ts", "tests/permission-display.test.ts", "tests/user-permission-editor.test.ts"]
 }

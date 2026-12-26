@@ -1,3 +1,4 @@
+import { qtmPermission } from "./accessPolicy";
 import type { SystemRole } from "./types";
 import {
   uomMailSystemFullAccessPermission,
@@ -20,6 +21,10 @@ export interface PageSeed {
   key: string;
   path: string;
   name: string;
+}
+
+export interface PagePermissionGroup extends PageSeed {
+  permissionKeys: string[];
 }
 
 export const serviceCatalog: ServiceSeed[] = [
@@ -58,7 +63,110 @@ export const pageCatalog: PageSeed[] = [
   { key: "notif", path: "/notif", name: "Notif" },
 ];
 
+/**
+ * Explicitly associates the permissions shown in the per-user permission
+ * editor with their owning page. Keep this mapping explicit: several admin
+ * permission prefixes are split across different pages and cannot be grouped
+ * reliably from the permission key alone.
+ *
+ * Service-entry, API, feature, and custom permissions intentionally remain
+ * outside these page groups. They are still returned in `definitions` and are
+ * preserved by the combined permissions endpoint when submitted.
+ */
+const permissionKeysByPage: Record<string, string[]> = {
+  dashboard: ["page:dashboard:view"],
+  profile: ["page:profile:view", "page:profile:edit"],
+  security: ["page:security:view", "page:security:edit"],
+  plan: ["page:plan:view"],
+  admin: ["page:admin:view"],
+  admin_users: [
+    "page:admin_users:view",
+    "page:admin_users:edit",
+    "admin:users:view",
+    "admin:users:create",
+    "admin:users:edit",
+    "admin:users:disable",
+    "admin:users:delete",
+  ],
+  admin_permissions: [
+    "page:admin_permissions:view",
+    "page:admin_permissions:edit",
+    "admin:permissions:view",
+    "admin:permissions:edit",
+    "admin:roles:edit",
+  ],
+  admin_mail: [
+    "page:admin_mail:view",
+    "page:admin_mail:edit",
+    "admin:mail:view",
+    "admin:mail:edit",
+  ],
+  admin_services: [
+    "page:admin_services:view",
+    "page:admin_services:edit",
+    "admin:services:view",
+    "admin:services:edit",
+    "admin:system_settings:edit",
+  ],
+  admin_audit: ["page:admin_audit:view", "admin:audit:view"],
+  main_admin: [
+    "page:main_admin:view",
+    "main_admin:access",
+    "main_admin:compliance:read",
+    "main_admin:compliance:write",
+  ],
+  main_admin_forms: [
+    "page:main_admin_forms:view",
+    "main_admin:forms:read",
+    "main_admin:forms:write",
+    "main_admin:forms:reply",
+  ],
+  main_admin_leads: [
+    "page:main_admin_leads:view",
+    "main_admin:leads:read",
+    "main_admin:leads:write",
+    "main_admin:leads:notify",
+  ],
+  model: [
+    "page:model:view",
+    "model:view",
+    "model:create",
+    "model:edit",
+    "model:delete",
+    "model:run",
+    "model:admin",
+  ],
+  file: [
+    "page:file:view",
+    "file:read",
+    "file:upload",
+    "file:delete",
+    "file:share",
+    "file:admin",
+    "file:private_access",
+    "file:public_manage",
+  ],
+  docs: [
+    "page:docs:view",
+    "docs:read",
+    "docs:create",
+    "docs:edit",
+    "docs:delete",
+    "docs:publish",
+    "docs:admin",
+  ],
+  extract: ["page:extract:view"],
+  molecule: ["page:molecule:view"],
+  notif: ["page:notif:view"],
+};
+
+export const pagePermissionGroups: PagePermissionGroup[] = pageCatalog.map((page) => ({
+  ...page,
+  permissionKeys: permissionKeysByPage[page.key] || [],
+}));
+
 const servicePermissions = [
+  qtmPermission,
   uomMailSystemPermission,
   "service:chemvault_main:access",
   "service:chemvault_app:access",
@@ -159,7 +267,7 @@ export const permissionSeeds: PermissionSeed[] = [
   ...apiPermissions,
 ].map((key) => ({
   key,
-  name: key === uomMailSystemPermission
+  name: key === qtmPermission ? "QTM workspace" : key === uomMailSystemPermission
     ? "University of Manchester Student Representative Mail System"
     : key === uomMailSystemFullAccessPermission
       ? "Full service access"
@@ -167,7 +275,9 @@ export const permissionSeeds: PermissionSeed[] = [
         .split(":")
         .map((part) => part.replace(/_/g, " "))
         .join(" / "),
-  description: key === uomMailSystemPermission
+  description: key === qtmPermission
+    ? "Only the registered account on an approved private device can open QTM. Deny suspends access."
+    : key === uomMailSystemPermission
     ? "Allows the user to access the University of Manchester Student Representative Mail System and create official Student Representative announcements."
     : key === uomMailSystemFullAccessPermission
       ? "Available by default after service entry is allowed. Deny blocks the principal workspace and archive operations; Allow restores full service access."

@@ -1,19 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 
-export function GlobalInteractions() {
-  return <RouteProgress />;
-}
+const publicTitles: Record<string, string> = {
+  "/": "", "/login": "Sign in", "/register": "Create account", "/privacy": "Privacy Policy", "/terms": "Terms of Service",
+};
+const titles: Record<string, string> = {
+  ...publicTitles, "/dashboard": "Account overview", "/settings/profile": "Profile", "/settings/security": "Security",
+  "/settings/plan": "Plan and usage", "/services": "Connected services", "/onboarding/mail": "ChemVault Mail",
+};
 
-function RouteProgress() {
-  const location = useLocation();
-  const [active, setActive] = useState(false);
+export function GlobalInteractions() {
+  const { pathname } = useLocation();
 
   useEffect(() => {
-    setActive(true);
-    const timer = window.setTimeout(() => setActive(false), 620);
-    return () => window.clearTimeout(timer);
-  }, [location.pathname]);
+    const pageTitle = titles[pathname] ?? (pathname.startsWith("/admin") ? "Administration" : "");
+    document.title = pageTitle ? `${pageTitle} · ChemVault User Center` : "ChemVault User Center";
+    // Never expose return targets, user identifiers or OAuth state in metadata.
+    const url = "https://user.chemvault.science" + (pathname in publicTitles ? pathname : "/");
+    document.querySelector('link[rel="canonical"]')?.setAttribute("href", url);
+    document.querySelector('meta[property="og:url"]')?.setAttribute("content", url);
+    document.querySelector('meta[property="og:title"]')?.setAttribute("content", document.title);
+    window.scrollTo(0, 0);
+  }, [pathname]);
 
-  return <div className={`route-progress ${active ? "route-progress-active" : ""}`} aria-hidden="true" />;
+  return (
+    <button className="skip-link" type="button" onClick={() => document.getElementById("main")?.focus()}>
+      Skip to content
+    </button>
+  );
 }

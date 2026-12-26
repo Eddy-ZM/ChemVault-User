@@ -2,7 +2,7 @@ import { completeSsoLogin } from "./externalAuth";
 import { getJwtSecret } from "./auth";
 import { getUserByEmail, getUserById, insertDefaultServices } from "./db";
 import { ApiError } from "./responses";
-import { sanitizeReturnTo } from "./returnTo";
+import { redirectToLogin, sanitizeReturnTo } from "./returnTo";
 import { randomId } from "./security";
 import type { Env, UserRow } from "./types";
 import { normalizeEmail, validateEmail } from "./validators";
@@ -102,7 +102,7 @@ export async function buildAppleAuthorizeRedirect(input: {
   userId?: string;
 }): Promise<Response> {
   if (!hasAppleSsoConfig(input.env)) {
-    return redirectToLogin(input.request, "apple_not_configured");
+    return redirectToLogin(input.request, "apple_not_configured", input.mode === "link" ? null : input.returnTo);
   }
 
   const requestUrl = new URL(input.request.url);
@@ -199,12 +199,7 @@ export async function readAppleCallbackPayload(request: Request): Promise<{
   };
 }
 
-export function redirectToLogin(request: Request, reason: string): Response {
-  const url = new URL(request.url);
-  url.pathname = "/login";
-  url.search = `?sso=${encodeURIComponent(reason)}`;
-  return Response.redirect(url.toString(), 302);
-}
+export { redirectToLogin };
 
 async function exchangeAppleCode(env: Env, code: string, redirectUri: string): Promise<AppleTokenResponse> {
   const clientSecret = await createAppleClientSecret(env);

@@ -27,8 +27,17 @@ export function ProfileSettings() {
   async function handleAvatar(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
+    setError("");
+    setMessage("");
+    if (file.size > 187500) return setError("This photo is too large. Choose an image smaller than 180 KB.");
     const reader = new FileReader();
-    reader.onload = () => setAvatarPreview(String(reader.result));
+    reader.onerror = () => setError("This image could not be read. Choose another photo.");
+    reader.onload = () => {
+      const result = String(reader.result);
+      // The existing profile API stores up to 250,000 characters per avatar.
+      if (result.length > 250000) return setError("This photo is too large. Choose an image smaller than 180 KB.");
+      setAvatarPreview(result);
+    };
     reader.readAsDataURL(file);
   }
 
@@ -54,7 +63,6 @@ export function ProfileSettings() {
           fieldOfInterest: String(form.get("fieldOfInterest") || ""),
           bio: String(form.get("bio") || ""),
           website: String(form.get("website") || ""),
-          // TODO: Replace this base64/mock avatarUrl with R2 upload once the AVATARS bucket URL policy is finalized.
           avatarUrl: avatarPreview,
         }),
       });
@@ -71,45 +79,43 @@ export function ProfileSettings() {
   }
 
   return (
-    <section className="page-section">
+    <section className="page-section account-profile">
       <div className="section-heading">
         <div>
-          <p className="label">Profile Settings</p>
-          <h1>Research identity</h1>
+          <h1>Profile</h1>
+          <p className="mt-2 text-slate-500">Manage your name, photo and research details.</p>
         </div>
       </div>
-      <form className="settings-panel" onSubmit={handleSubmit}>
-        {message ? <div className="alert-success">{message}</div> : null}
-        {error ? <div className="alert-error">{error}</div> : null}
-        <div className="flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-4">
-            <UserAvatar user={{ ...user, avatarUrl: avatarPreview }} size="lg" />
-            <div>
-              <h2 className="text-lg font-semibold text-slate-950">Avatar</h2>
-              <p className="text-sm text-slate-500">Preview your profile image before saving it to your ChemVault account.</p>
-            </div>
+      <form className="settings-panel" aria-busy={saving} onSubmit={handleSubmit}>
+        {message ? <div className="alert-success" role="status">{message}</div> : null}
+        {error ? <div className="alert-error" role="alert">{error}</div> : null}
+        <div className="profile-photo">
+          <UserAvatar user={{ ...user, avatarUrl: avatarPreview }} size="lg" />
+          <div className="profile-photo-text">
+            <h2>Profile photo</h2>
+            <p>Save the profile to apply changes to your photo.</p>
           </div>
-          <label className="secondary-button cursor-pointer">
-            <Upload className="h-4 w-4" />
-            Upload
-            <input ref={avatarInputRef} className="sr-only" accept="image/*" type="file" onChange={handleAvatar} />
-          </label>
-          <button className="secondary-button" type="button" onClick={() => setConfirmClearAvatar(true)} disabled={!avatarPreview}>
-            <RotateCcw className="h-4 w-4" />
-            Clear
-          </button>
+          <div className="profile-photo-actions">
+            <label className="secondary-button cursor-pointer">
+              <Upload size={16} /> Choose photo
+              <input ref={avatarInputRef} className="sr-only" accept="image/*" type="file" onChange={handleAvatar} />
+            </label>
+            <button className="secondary-button" type="button" onClick={() => setConfirmClearAvatar(true)} disabled={!avatarPreview}>
+              <RotateCcw size={16} /> Clear
+            </button>
+          </div>
         </div>
         <div className="form-grid">
           <label>
             Display name
-            <input name="name" defaultValue={user.name} required />
+            <input name="name" maxLength={160} autoComplete="name" defaultValue={user.name} required />
           </label>
           <label>
             Institution
-            <input name="institution" defaultValue={user.institution || ""} />
+            <input name="institution" maxLength={180} autoComplete="organization" defaultValue={user.institution || ""} />
           </label>
           <label>
-            Field of Interest
+            Field of interest
             <select name="fieldOfInterest" defaultValue={user.fieldOfInterest || ""}>
               <option value="">Select field</option>
               <option>Chemistry</option>
@@ -121,12 +127,12 @@ export function ProfileSettings() {
           </label>
           <label>
             Website / GitHub link
-            <input name="website" defaultValue={user.website || ""} placeholder="https://github.com/..." />
+            <input name="website" maxLength={240} inputMode="url" autoComplete="url" defaultValue={user.website || ""} placeholder="https://example.org" />
           </label>
         </div>
         <label>
           Bio
-          <textarea name="bio" defaultValue={user.bio || ""} rows={5} />
+          <textarea name="bio" maxLength={1000} defaultValue={user.bio || ""} rows={5} />
         </label>
         <button className="primary-button w-fit" type="submit" disabled={saving}>
           {saving ? (

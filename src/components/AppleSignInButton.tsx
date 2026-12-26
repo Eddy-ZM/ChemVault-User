@@ -143,7 +143,7 @@ export function AppleSignInButton({
         </span>
         <span className="inline-flex items-center gap-2">{busy ? <ButtonSpinner label="Opening Apple Account..." /> : label}</span>
       </button>
-      {error ? <p className="apple-signin-error">{error}</p> : null}
+      {error ? <p className="apple-signin-error" role="alert">{error}</p> : null}
     </div>
   );
 }

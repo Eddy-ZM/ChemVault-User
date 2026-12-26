@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createSessionJwt } from "../functions/_shared/security";
+import { onRequestGet as statusQtm } from "../functions/api/auth/handoff/qtm-status";
+import * as qtmIdentity from "../functions/_shared/qtmAccess";
+import { sanitizeReturnTo } from "../functions/_shared/returnTo";
 import { onRequestGet } from "../functions/api/auth/handoff/start";
 import { onRequestGet as verifyHandoff } from "../functions/api/auth/handoff/verify";
 import {
   createUserSystemHandoffToken,
   getUserSystemHandoffAudienceForReturnTo,
+  qtmAudience,
   uomMailSystemAudience,
   uomMailSystemFullAccessPermission,
   uomMailSystemPermission,
@@ -30,6 +35,111 @@ const user: UserRow = {
   updated_at: "2026-01-01T00:00:00.000Z",
   last_login_at: null,
 };
+
+describe("QTM handoff", () => {
+  const state = "M".repeat(41) + "-_";
+  const callback = "https://qtm.ziwenmu.com/auth/callback?state=" + state;
+  const start = "https://user.chemvault.science/api/auth/handoff/start?returnTo=";
+  const verify = "https://user.chemvault.science/api/auth/handoff/verify?";
+  const env = { JWT_SECRET: "test-secret", DB: createHandoffDb(null) } as unknown as Env;
+  const callVerify = (token: string, query = "audience=chemvault-qtm", context = env) =>
+    verifyHandoff(createEventContext(context, new Request(verify + query, {
+      headers: { authorization: "Bearer " + token },
+    })));
+
+  it("preserves the exact QTM callback at login without opening general returnTo redirects", async () => {
+    expect(sanitizeReturnTo(callback)).toBe("/dashboard");
+    expect(getUserSystemHandoffAudienceForReturnTo(callback)).toBe("chemvault-qtm");
+    const request = new Request(start + encodeURIComponent(callback));
+    const response = await onRequestGet(createEventContext(env, request));
+    const login = new URL(response.headers.get("location")!);
+    expect(login.pathname).toBe("/login");
+    expect(login.searchParams.get("returnTo")).toBe(request.url);
+  });
+
+  it("rejects noncanonical callbacks, duplicate destinations, parameters and invalid states", async () => {
+    for (const invalid of [
+      callback.replace("https:", "http:"), callback.replace("//", "//user:pass@"),
+      callback.replace(".com/", ".com:443/"), callback.replace(".com/", ".com:8443/"),
+      callback.replace("qtm.", "dev.qtm."), callback.replace(".com/", ".com.example.org/"),
+      callback.replace("/auth/", "/x/../auth/"), callback.replace("callback?", "callback/?"),
+      callback.replace("?state=", "?other="), callback + "&state=" + state,
+      callback + "&token=x", callback + "#fragment", callback + "x", callback.slice(0, -1),
+      callback.slice(0, -1) + ".", callback.replace("-_", "%2D_"), callback + "\n",
+    ]) {
+      expect(() => getUserSystemHandoffAudienceForReturnTo(invalid)).toThrow();
+      const request = new Request(start + encodeURIComponent(invalid));
+      expect((await onRequestGet(createEventContext(env, request))).status).toBe(400);
+    }
+    const duplicate = new Request(start + encodeURIComponent(callback) + "&returnTo=" + encodeURIComponent(callback));
+    expect((await onRequestGet(createEventContext(env, duplicate))).status).toBe(400);
+  });
+
+  it("binds the state to a signed two-minute token and only returns minimal identity", async () => {
+    const session = await createSessionJwt({
+      secret: "test-secret", sessionId: "test-session", userId: user.id,
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    });
+    const request = new Request(start + encodeURIComponent(callback), {
+      headers: { cookie: "chemvault_session=" + session },
+    });
+    const response = await onRequestGet(createEventContext(env, request));
+    expect(response.status).toBe(302);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const destination = new URL(response.headers.get("location")!);
+    expect(destination.origin + destination.pathname).toBe("https://qtm.ziwenmu.com/auth/callback");
+    expect(destination.searchParams.get("provider")).toBe("chemvault-user");
+    expect(destination.searchParams.get("state")).toBe(state);
+    const token = destination.searchParams.get("token")!;
+    const payload = await verifyUserSystemHandoffToken(env, token, qtmAudience);
+    expect(payload.state).toBe(state);
+    expect(payload.exp - payload.iat).toBe(120);
+    expect((await callVerify(token)).status).toBe(403);
+    const mock = vi.spyOn(qtmIdentity, "isQtmOwner").mockReturnValue(true);
+    try {
+    const verified = await callVerify(token);
+    expect(verified.status).toBe(200);
+    expect(verified.headers.get("cache-control")).toBe("no-store");
+    const reply = await verified.json() as { access: { proof: string } };
+    expect(reply).toEqual({
+      user: { id: user.id },
+      handoff: { audience: "chemvault-qtm", state, expiresAt: payload.exp },
+      access: { allowed: true, proof: expect.any(String) },
+    });
+    const status = (proof: string, context = env) => statusQtm(createEventContext(context,
+      new Request("https://user.chemvault.science/api/auth/handoff/qtm-status", {
+        headers: { Authorization: "Bearer " + proof },
+      })));
+    expect((await status(reply.access.proof)).status).toBe(200);
+    const denied = { ...env, DB: createHandoffDb("deny", user, "service:qtm:access") };
+    expect((await status(reply.access.proof, denied)).status).toBe(403);
+    expect((await status(token)).status).toBe(401);
+    expect((await callVerify(reply.access.proof)).status).toBe(401);
+    expect((await status(reply.access.proof + "_")).status).toBe(401);
+    expect((await callVerify(token, undefined, denied)).status).toBe(403);
+    } finally {
+      mock.mockRestore();
+    }
+  });
+
+  it("rejects cross-product use, permissions, state injection, inactive accounts and expired tokens", async () => {
+    await expect(createUserSystemHandoffToken(env, user, qtmAudience)).rejects.toThrow();
+    const token = await createUserSystemHandoffToken(env, user, qtmAudience, state, "test-session");
+    for (const suffix of ["&permission=", "&permission=admin", "&state=x", "&audience=chemvault-lab"]) {
+      expect((await callVerify(token, "audience=chemvault-qtm" + suffix)).status).toBe(400);
+    }
+    expect((await callVerify(token, "")).status).toBe(401);
+    expect((await callVerify(await createUserSystemHandoffToken(env, user))).status).toBe(401);
+    const disabled = { ...env, DB: createHandoffDb(null, { ...user, status: "disabled" }) };
+    expect((await callVerify(token, undefined, disabled)).status).toBe(401);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+    try {
+      expect((await callVerify(token)).status).toBe(401);
+    } finally {
+      now.mockRestore();
+    }
+  });
+});
 
 describe("User System handoff", () => {
   it("redirects unauthenticated Lab handoff requests to login and preserves the Lab callback", async () => {
@@ -248,11 +358,15 @@ function createHandoffDb(
           return statement;
         },
         async first() {
+          if (query.includes("FROM sessions")) {
+            return { id: "test-session", user_id: dbUser.id, expires_at: new Date(Date.now() + 300_000).toISOString() };
+          }
           if (query.includes("FROM users")) return dbUser;
           if (query.includes("FROM mail_accounts")) return null;
           return null;
         },
-        async all() {
+          async all() {
+            if (query.includes("FROM sessions")) return { results: [{ id: "test-session" }] };
           if (query.includes("FROM user_permissions")) {
             return { results: effect ? [{ key: permissionKey, effect }] : [] };
           }

@@ -78,7 +78,7 @@ export function MailSsoButton({ returnTo = "/dashboard" }: { returnTo?: string }
       return;
     }
     if (!options.mailSsoConfigured) {
-      setError("ChemVault Mail SSO URL is not configured yet.");
+      setError("ChemVault Mail sign-in is unavailable. Choose another sign-in method.");
       return;
     }
 
@@ -104,13 +104,13 @@ export function MailSsoButton({ returnTo = "/dashboard" }: { returnTo?: string }
 
   return (
     <div className="mail-sso-control">
-      <button className="secondary-button w-full justify-center" disabled={busy} type="button" onClick={handleClick}>
+      <button className="secondary-button w-full justify-center" disabled={busy || !options} type="button" onClick={handleClick}>
         {busy ? (
           <ButtonSpinner label="Checking..." />
         ) : (
           <>
             <Mail className="h-4 w-4" />
-            Continue with ChemVault Mail SSO
+            Continue with ChemVault Mail
           </>
         )}
       </button>
@@ -129,7 +129,7 @@ export function MailSsoButton({ returnTo = "/dashboard" }: { returnTo?: string }
           onError={handleTurnstileError}
         />
       ) : null}
-      {error ? <p className="mail-sso-error">{error}</p> : null}
+      {error ? <p className="mail-sso-error" role="alert">{error}</p> : null}
     </div>
   );
 }

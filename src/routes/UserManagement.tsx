@@ -1,551 +1,370 @@
-import { ChangeEvent, FormEvent, useEffect, useMemo, useState } from "react";
-import { KeyRound, Mail, RotateCcw, Search, SlidersHorizontal, Trash2, UserPlus } from "lucide-react";
-import { Link } from "react-router-dom";
-import { ApiClientError, apiRequest } from "../lib/api";
-import type { MailAccount, SystemRole, User, UserRole, UserStatus } from "../lib/types";
-import { ButtonSpinner, EmptyState, LoadingBlock, StatusBadge } from "../components/UiPrimitives";
-import { ConfirmDialog, Modal } from "../components/Modal";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Copy, Ellipsis, KeyRound,
+  Mail, Pencil, RotateCcw, Search, SlidersHorizontal, Trash2, UserPlus,
+} from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { AddUserDialog, AssignUserMailbox, DeleteUserDialog, EditUserDialog } from "../components/AdminUserDialogs";
 import { useToast } from "../components/Toast";
+import { EmptyState, LoadingBlock, StatusBadge } from "../components/UiPrimitives";
+import {
+  accountRestrictions, accountRoles, accountState, allStatuses, blankFilters, createUserListHistory,
+  initialUserFilters, listingQuery, pageSize, roleLabel, systemRoles,
+  type UserFilters, type UserListSnapshot,
+} from "../lib/adminUserList";
+import { ApiClientError, apiRequest } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import type { User } from "../lib/types";
+import "../styles/admin-users.css";
 
-const roles: UserRole[] = ["free", "pro", "admin"];
-const systemRoles: SystemRole[] = ["user", "staff", "service_admin", "admin", "super_admin", "owner"];
-const statuses: UserStatus[] = ["active", "suspended", "deletion_pending", "disabled", "deleted"];
-const creatableStatuses: UserStatus[] = ["active", "disabled"];
+const history = createUserListHistory();
+type UserDialog = { mode: "create" } | { mode: "edit" | "mail" | "delete"; target: User };
+interface DirectoryPage {
+  users: User[];
+  page: number;
+  pageSize: number;
+  total: number;
+}
 
-const initialCreateForm = {
-  name: "",
-  email: "",
-  password: "",
-  institution: "",
-  fieldOfInterest: "",
-  role: "free" as UserRole,
-  systemRole: "user" as SystemRole,
-  status: "active" as UserStatus,
-  assignMailbox: true,
-  mailAddress: "",
-  mailDisplayName: "",
-  mailboxQuotaMb: 1024,
-  aliases: "",
-};
+function Address({ email }: { email: string }) {
+  const { notify } = useToast();
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(email);
+      notify({ title: "Email address copied", tone: "success" });
+    } catch {
+      notify({ title: "Copy this email address", description: email, tone: "info" });
+    }
+  }
+  return <button className="user-copy" type="button" onClick={copy} aria-label={"Copy " + email} title={email}>
+    <span>{email}</span><Copy size={13} aria-hidden />
+  </button>;
+}
 
-interface DeleteUserResponse {
-  ok: boolean;
-  pending: boolean;
-  deletedUser: { id: string; email: string };
-  lifecycleJobId: string;
-  lifecycleStatus: string;
-  forcedLocalDeletion?: boolean;
+interface RowProps {
+  actor: User;
+  user: User;
+  entry: string;
+  remember: (focus: string) => void;
+  open: (dialog: UserDialog) => void;
+}
+
+function UserRow({ actor, user, entry, remember, open }: RowProps) {
+  const rules = accountRestrictions(actor, user);
+  const path = "/admin/users/" + encodeURIComponent(user.id);
+  const [menu, setMenu] = useState<"above" | "below" | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const actions = () => Array.from(list.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') || []);
+  useLayoutEffect(() => {
+    if (menu) actions()[0]?.focus({ preventScroll: true });
+  }, [menu]);
+
+  function show() {
+    const rect = trigger.current!.getBoundingClientRect();
+    setMenu(rect.bottom + 250 > window.innerHeight && rect.top > window.innerHeight - rect.bottom ? "above" : "below");
+  }
+  function close() {
+    setMenu(null);
+    trigger.current?.focus({ preventScroll: true });
+  }
+  function move(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const items = actions();
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 :
+        (index + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      items[next]?.focus();
+    }
+  }
+
+  return <tr>
+    <td className="user-identity">
+      <Link className="user-name" to={path} state={{ userListKey: entry }}
+        data-list-focus={user.id + ":details"} onClick={() => remember(user.id + ":details")}>
+        {user.name}
+      </Link>
+      {actor.id === user.id && <small> · You</small>}
+      <Address email={user.email} />
+    </td>
+    <td data-label="Account role">{roleLabel(user.role)}</td>
+    <td data-label="System role">{roleLabel(user.systemRole)}</td>
+    <td data-label="Status" className="user-state">
+      <StatusBadge value={accountState(user)} />
+    </td>
+    <td data-label="Mailbox" className="user-mail">
+      {user.mailAddress ? <div>
+        <Address email={user.mailAddress} />
+        {user.mailCount && user.mailCount > 1 ? <small>{user.mailCount} mailboxes</small> : null}
+      </div> : <span>{accountState(user) === "deleted" ? "Not applicable" : "Unassigned"}</span>}
+    </td>
+    <td className="user-actions">
+      <div className="user-row-tools">
+        <button className="secondary-button" type="button" disabled={!rules.canEdit} title={rules.reason || "Edit account"}
+          data-list-focus={user.id + ":edit"} aria-label={"Edit account for " + user.name}
+          onClick={() => open({ mode: "edit", target: user })}>
+          <Pencil size={14} aria-hidden /> Edit
+        </button>
+        <div className="user-actions-menu" onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setMenu(null);
+        }}>
+          <button ref={trigger} type="button" className="icon-button" title="More actions"
+            data-list-focus={user.id + ":more"} aria-label={"More actions for " + user.name}
+            aria-haspopup="menu" aria-expanded={Boolean(menu)}
+            onClick={() => menu ? close() : show()}
+            onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); show(); } }}>
+            <Ellipsis size={18} aria-hidden />
+          </button>
+          {menu && <div ref={list} className={"user-menu-items " + menu} role="menu" aria-label={user.name}
+            onKeyDown={move}>
+            {rules.reason && <p className="inline-help">{rules.reason}</p>}
+            <Link to={path + "/permissions"} role="menuitem" tabIndex={-1} state={{ userListKey: entry }}
+              onClick={() => { remember(user.id + ":more"); close(); }}>
+              <KeyRound size={15} aria-hidden />Permissions
+            </Link>
+            {user.mailAddress
+              ? <Link to="/admin/mail" role="menuitem" tabIndex={-1} state={{ userId: user.id, userListKey: entry }}
+                  onClick={() => { remember(user.id + ":more"); close(); }}>
+                  <Mail size={15} aria-hidden />Manage mail
+                </Link>
+              : <button type="button" disabled={!rules.canAssign} role="menuitem" tabIndex={-1}
+                  onClick={() => { close(); open({ mode: "mail", target: user }); }}>
+                  <Mail size={15} aria-hidden />Assign mailbox
+                </button>}
+            <button className="user-remove" type="button" disabled={!rules.canDelete} role="menuitem" tabIndex={-1}
+              onClick={() => { close(); open({ mode: "delete", target: user }); }}>
+              <Trash2 size={15} aria-hidden />{rules.pending ? "Force local removal" : "Delete user"}
+            </button>
+          </div>}
+        </div>
+      </div>
+    </td>
+  </tr>;
 }
 
 export function UserManagement() {
+  const { user } = useAuth();
+  const location = useLocation();
+  if (!user) return <LoadingBlock label="Checking administrator…" />;
+  const entry = typeof location.state?.userListKey === "string" ? location.state.userListKey : location.key;
+  return <UserDirectory key={JSON.stringify([user.id, entry])} actor={user} entry={entry} />;
+}
+
+function UserDirectory({ actor, entry }: { actor: User; entry: string }) {
+  const location = useLocation();
+  const navigate = useNavigate();
   const { notify } = useToast();
-  const [users, setUsers] = useState<User[]>([]);
-  const [query, setQuery] = useState("");
-  const [roleFilter, setRoleFilter] = useState("");
-  const [systemRoleFilter, setSystemRoleFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [savingUserId, setSavingUserId] = useState("");
-  const [error, setError] = useState("");
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createSaving, setCreateSaving] = useState(false);
-  const [createForm, setCreateForm] = useState(initialCreateForm);
-  const [mailTarget, setMailTarget] = useState<User | null>(null);
-  const [mailSaving, setMailSaving] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
-  const [mailForm, setMailForm] = useState({
-    mailAddress: "",
-    displayName: "",
-    mailboxQuotaMb: 1024,
-    aliases: "",
-  });
-
-  async function load(next = { q: query, role: roleFilter, systemRole: systemRoleFilter, status: statusFilter }) {
-    const params = new URLSearchParams();
-    if (next.q) params.set("q", next.q);
-    if (next.role) params.set("role", next.role);
-    if (next.systemRole) params.set("systemRole", next.systemRole);
-    if (next.status) params.set("status", next.status);
-
-    try {
-      setLoading(true);
-      const body = await apiRequest<{ users: User[] }>(`/api/admin/users?${params.toString()}`);
-      setUsers(body.users);
-      setError("");
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "Users failed to load.";
-      setError(message);
-      notify({ title: "Users failed to load", description: message, tone: "error" });
-    } finally {
-      setLoading(false);
-    }
-  }
+  const root = useRef<HTMLElement>(null);
+  const [initial] = useState(() => history.get(actor.id, entry));
+  const restore = useRef<UserListSnapshot | undefined>(initial);
+  const [filters, setFilters] = useState(() => initial?.filters || initialUserFilters(location.search));
+  const [filtersOpen, setFiltersOpen] = useState(initial?.filtersOpen ?? Boolean(location.search));
+  const [page, setPage] = useState(initial?.page || 1);
+  const [dialog, setDialog] = useState<UserDialog | null>(null);
+  const [requestedEdit, setRequestedEdit] = useState(() =>
+    typeof location.state?.editUserId === "string" ? location.state.editUserId as string : "");
+  const [refresh, setRefresh] = useState(0);
+  const [loaded, setLoaded] = useState<{ key: string; data?: DirectoryPage; error?: string }>();
+  const debounce = useRef(false);
+  const query = listingQuery(filters, page);
+  const key = refresh + ":" + query;
+  const current = loaded?.key === key ? loaded : null;
+  const data = current?.data;
+  const filtered = Object.values(filters).some(Boolean);
+  const filterCount = [filters.role, filters.systemRole, filters.status || filters.excludeDeleted, filters.mail].filter(Boolean).length;
 
   useEffect(() => {
-    void load({ q: "", role: "", systemRole: "", status: "" });
-  }, []);
-
-  const debouncedSearch = useMemo(() => {
-    let timer: number | undefined;
-    return (value: string) => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => void load({ q: value, role: roleFilter, systemRole: systemRoleFilter, status: statusFilter }), 250);
-    };
-  }, [roleFilter, statusFilter, systemRoleFilter]);
-
-  function handleSearch(event: ChangeEvent<HTMLInputElement>) {
-    setQuery(event.target.value);
-    debouncedSearch(event.target.value);
-  }
-
-  async function updateUser(user: User, body: Partial<{ role: UserRole; systemRole: SystemRole; status: UserStatus }>) {
-    setSavingUserId(user.id);
-    try {
-      const response = await apiRequest<{ user: User }>(`/api/admin/users/${user.id}`, {
-        method: "PATCH",
-        body: JSON.stringify(body),
-      });
-      setUsers((current) => current.map((item) => (item.id === user.id ? { ...item, ...response.user } : item)));
-      notify({ title: "User updated", description: user.email, tone: "success" });
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "User update failed.";
-      notify({ title: "User update failed", description: message, tone: "error" });
-    } finally {
-      setSavingUserId("");
-    }
-  }
-
-  function openMailModal(user: User) {
-    const localPart = user.email.split("@")[0].replace(/[^a-z0-9._-]/gi, ".").toLowerCase();
-    setMailTarget(user);
-    setMailForm({
-      mailAddress: `${localPart}@chemvault.science`,
-      displayName: user.name,
-      mailboxQuotaMb: 1024,
-      aliases: "",
-    });
-  }
-
-  function openCreateModal() {
-    setCreateForm(initialCreateForm);
-    setCreateOpen(true);
-  }
-
-  function updateCreateForm(updates: Partial<typeof initialCreateForm>) {
-    setCreateForm((current) => ({ ...current, ...updates }));
-  }
-
-  function handleCreateEmailChange(value: string) {
-    const suggestedMailAddress = suggestMailAddress(value);
-    setCreateForm((current) => ({
-      ...current,
-      email: value,
-      mailAddress: current.mailAddress && current.mailAddress !== suggestMailAddress(current.email) ? current.mailAddress : suggestedMailAddress,
-    }));
-  }
-
-  function handleCreateNameChange(value: string) {
-    setCreateForm((current) => ({
-      ...current,
-      name: value,
-      mailDisplayName: current.mailDisplayName && current.mailDisplayName !== current.name ? current.mailDisplayName : value,
-    }));
-  }
-
-  async function createUser(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setCreateSaving(true);
-    try {
-      const body = await apiRequest<{ user: User; mailAccount: MailAccount | null }>("/api/admin/users", {
-        method: "POST",
-        body: JSON.stringify({
-          name: createForm.name,
-          email: createForm.email,
-          password: createForm.password,
-          institution: createForm.institution,
-          fieldOfInterest: createForm.fieldOfInterest,
-          role: createForm.role,
-          systemRole: createForm.systemRole,
-          status: createForm.status,
-          assignMailbox: createForm.assignMailbox,
-          mailAccount: createForm.assignMailbox
-            ? {
-                mailAddress: createForm.mailAddress,
-                displayName: createForm.mailDisplayName || createForm.name,
-                mailboxQuotaMb: createForm.mailboxQuotaMb,
-                aliases: createForm.aliases.split(",").map((item) => item.trim()).filter(Boolean),
-              }
-            : null,
-        }),
-      });
-      setUsers((current) => [body.user, ...current.filter((user) => user.id !== body.user.id)]);
-      notify({
-        title: "User created",
-        description: body.mailAccount ? `${body.user.email} with ${body.mailAccount.mailAddress}` : body.user.email,
-        tone: "success",
-      });
-      setCreateOpen(false);
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "User creation failed.";
-      notify({ title: "User creation failed", description: message, tone: "error" });
-    } finally {
-      setCreateSaving(false);
-    }
-  }
-
-  async function createMailbox(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!mailTarget) return;
-    setMailSaving(true);
-    try {
-      const body = await apiRequest<{ account: MailAccount }>("/api/admin/mail/accounts", {
-        method: "POST",
-        body: JSON.stringify({
-          userId: mailTarget.id,
-          ...mailForm,
-          aliases: mailForm.aliases.split(",").map((item) => item.trim()).filter(Boolean),
-        }),
-      });
-      setUsers((current) =>
-        current.map((user) =>
-          user.id === mailTarget.id ? { ...user, mailAddress: body.account.mailAddress, mailStatus: body.account.mailStatus } : user,
-        ),
-      );
-      notify({ title: "Mailbox assigned", description: body.account.mailAddress, tone: "success" });
-      setMailTarget(null);
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "Mailbox creation failed.";
-      notify({ title: "Mailbox creation failed", description: message, tone: "error" });
-    } finally {
-      setMailSaving(false);
-    }
-  }
-
-  async function deleteUser(user: User) {
-    setSavingUserId(user.id);
-    try {
-      const result = await apiRequest<DeleteUserResponse>(`/api/admin/users/${user.id}`, { method: "DELETE" });
-      if (result.pending) {
-        setUsers((current) =>
-          current.map((item) => item.id === user.id ? { ...item, status: "deletion_pending", globalStatus: "deletion_pending" } : item),
-        );
-        notify({
-          title: "Deletion pending",
-          description: "Service cleanup did not finish. The account is blocked; delete it again to remove the local account.",
-          tone: "warning",
-        });
-        setDeleteTarget(null);
-        return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await apiRequest<DirectoryPage>("/api/admin/users?" + query, { signal });
+        if (signal.aborted) return;
+        if (!Array.isArray(result?.users) || result.page !== page || result.pageSize !== pageSize ||
+          !Number.isSafeInteger(result.total) || result.total < 0) {
+          throw new Error("Could not verify the returned user page.");
+        }
+        const last = Math.max(1, Math.ceil(result.total / pageSize));
+        if (page > last) { setPage(last); return; }
+        setLoaded({ key, data: result });
+      } catch (err) {
+        if (!signal.aborted) setLoaded({ key, error: err instanceof ApiClientError ? err.message : "Users could not be loaded. Check your connection and retry." });
       }
-      setUsers((current) => current.filter((item) => item.id !== user.id));
-      notify({
-        title: result.forcedLocalDeletion ? "Pending user removed" : "User deleted",
-        description: user.email,
-        tone: "warning",
+    }, debounce.current ? 240 : 0);
+    debounce.current = false;
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [key, query, page]);
+
+  // An explicit Edit link in the detail view can point outside the current
+  // filter or page. Fetch that exact ID, regardless of the visible rows.
+  useEffect(() => {
+    if (!requestedEdit) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void apiRequest<{ user: User }>("/api/admin/users/" + encodeURIComponent(requestedEdit), { signal })
+      .then((result) => {
+        if (signal.aborted) return;
+        if (result?.user?.id !== requestedEdit) throw new Error("The requested user could not be verified.");
+        setDialog({ mode: "edit", target: result.user });
+      })
+      .catch((error) => {
+        if (!signal.aborted) notify({ title: "Cannot open this account", tone: "error",
+          description: error instanceof ApiClientError ? error.message : "Return to the user overview and try again." });
+      })
+      .finally(() => {
+        if (!signal.aborted) {
+          setRequestedEdit("");
+          navigate(location.pathname, { replace: true, state: { userListKey: entry }, preventScrollReset: true });
+        }
       });
-      setDeleteTarget(null);
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "User delete failed.";
-      notify({ title: "User delete failed", description: message, tone: "error" });
-    } finally {
-      setSavingUserId("");
+    return () => controller.abort();
+  }, [requestedEdit, entry, location.pathname, navigate, notify]);
+
+  useLayoutEffect(() => {
+    if (!data || !restore.current || dialog || requestedEdit) return;
+    const snapshot = restore.current;
+    const frame = requestAnimationFrame(() => {
+      const items = root.current?.querySelectorAll<HTMLElement>("[data-list-focus]") || [];
+      const focus = Array.from(items).find((item) => item.dataset.listFocus === snapshot.focus);
+      (focus || root.current?.querySelector("input"))?.focus({ preventScroll: true });
+      window.scrollTo(0, focus ? snapshot.y : 0);
+      restore.current = undefined;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [data, dialog, requestedEdit]);
+
+  function remember(focus: string) {
+    history.save(actor.id, entry, { filters, page, y: window.scrollY, focus, filtersOpen });
+  }
+  function filter(change: Partial<UserFilters>, delay = false) {
+    debounce.current = delay;
+    restore.current = undefined;
+    setPage(1);
+    setFilters((value) => ({ ...value, ...change }));
+    if (location.search && !requestedEdit) {
+      navigate(location.pathname, { replace: true, state: { userListKey: entry }, preventScrollReset: true });
     }
   }
-
-  function resetFilters() {
-    setQuery("");
-    setRoleFilter("");
-    setSystemRoleFilter("");
-    setStatusFilter("");
-    void load({ q: "", role: "", systemRole: "", status: "" });
+  function goToPage(next: number) {
+    debounce.current = false;
+    setPage(next);
+    restore.current = undefined;
+    window.scrollTo(0, 0);
   }
+  function saved() {
+    if (dialog) {
+      const focus = dialog.mode === "create" ? "add" : dialog.target.id + (dialog.mode === "edit" ? ":edit" : ":more");
+      restore.current = { filters, page, y: window.scrollY, focus };
+    }
+    setDialog(null);
+    setRefresh((version) => version + 1);
+  }
+  const props = { actor, onClose: () => setDialog(null), onSaved: saved };
+  const start = (page - 1) * pageSize;
+  const lastPage = data ? Math.ceil(data.total / pageSize) : 0;
+  const resetFilters = () => filter(blankFilters);
 
-  return (
-    <section className="page-section">
-      <div className="section-heading">
-        <div>
-          <p className="label">Admin Console</p>
-          <h1>User management</h1>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button className="primary-button" type="button" onClick={openCreateModal}>
-            <UserPlus className="h-4 w-4" />
-            Add user
-          </button>
-          <button className="secondary-button" type="button" onClick={resetFilters}>
-            <RotateCcw className="h-4 w-4" />
-            Reset filters
-          </button>
+  return <section ref={root} className="page-section admin-users">
+    <div className="section-heading">
+      <h1>Users</h1>
+      <div className="user-heading-actions">
+        <button className="secondary-button" type="button" onClick={resetFilters} disabled={!filtered && page === 1}>
+          <RotateCcw size={15} aria-hidden />Reset filters
+        </button>
+        <button className="primary-button" type="button" data-list-focus="add" onClick={() => setDialog({ mode: "create" })} disabled={Boolean(requestedEdit)}>
+          <UserPlus size={16} aria-hidden />Add user
+        </button>
+      </div>
+    </div>
+    <div className="user-directory">
+      <div className="user-filters" role="search" aria-label="Filter users">
+        <label>Search
+          <span className="user-search"><Search size={16} aria-hidden />
+            <input type="search" aria-label="Search users" placeholder="Name or email" value={filters.q}
+              autoComplete="off" onChange={(event) => filter({ q: event.target.value }, true)} />
+          </span>
+        </label>
+        <button type="button" className="secondary-button user-filter-toggle" aria-expanded={filtersOpen}
+          aria-controls="user-filter-options" onClick={() => setFiltersOpen(!filtersOpen)}>
+          <SlidersHorizontal size={15} aria-hidden />Filters{filterCount ? " (" + filterCount + ")" : ""}
+        </button>
+        <div id="user-filter-options" className={"user-filter-options" + (filtersOpen ? " is-open" : "")}>
+          <label>Account role
+            <select value={filters.role} onChange={(event) => filter({ role: event.target.value })}>
+              <option value="">All</option>
+              {accountRoles.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
+            </select>
+          </label>
+          <label>System role
+            <select value={filters.systemRole} onChange={(event) => filter({ systemRole: event.target.value })}>
+              <option value="">All</option>
+              {systemRoles.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
+            </select>
+          </label>
+          <label>Status
+            <select value={filters.excludeDeleted && !filters.status ? "current" : filters.status}
+              onChange={({ target: { value } }) => filter({
+                status: value === "current" ? "" : value, excludeDeleted: value === "current",
+                ...(value === "deleted" ? { mail: "" } : {}),
+              })}>
+              <option value="">All</option>
+              <option value="current">Not deleted</option>
+              {allStatuses.map((status) => <option key={status} value={status}>{roleLabel(status)}</option>)}
+            </select>
+          </label>
+          <label>Mailbox
+            <select value={filters.mail} onChange={({ target: { value } }) =>
+              filter({ mail: value, ...(value && filters.status === "deleted" ? { status: "" } : {}) })}>
+              <option value="">All</option>
+              <option value="assigned">Assigned</option>
+              <option value="unassigned">Unassigned</option>
+            </select>
+          </label>
         </div>
       </div>
-      {error ? <div className="alert-error">{error}</div> : null}
-
-      <div className="settings-panel">
-        <div className="grid gap-3 lg:grid-cols-[1fr_180px_190px_160px]">
-          <label className="relative">
-            <Search className="pointer-events-none absolute left-3 top-[38px] h-4 w-4 text-slate-400" />
-            Search
-            <input className="pl-9" value={query} onChange={handleSearch} placeholder="email or name" />
-          </label>
-          <label>
-            Account role
-            <select value={roleFilter} onChange={(event) => { setRoleFilter(event.target.value); void load({ q: query, role: event.target.value, systemRole: systemRoleFilter, status: statusFilter }); }}>
-              <option value="">All</option>
-              {roles.map((role) => <option key={role} value={role}>{role}</option>)}
-            </select>
-          </label>
-          <label>
-            System role
-            <select value={systemRoleFilter} onChange={(event) => { setSystemRoleFilter(event.target.value); void load({ q: query, role: roleFilter, systemRole: event.target.value, status: statusFilter }); }}>
-              <option value="">All</option>
-              {systemRoles.map((role) => <option key={role} value={role}>{role}</option>)}
-            </select>
-          </label>
-          <label>
-            Status
-            <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); void load({ q: query, role: roleFilter, systemRole: systemRoleFilter, status: event.target.value }); }}>
-              <option value="">All</option>
-              {statuses.map((status) => <option key={status} value={status}>{status}</option>)}
-            </select>
-          </label>
-        </div>
-
-        {loading ? <LoadingBlock label="Loading users..." /> : (
-        <div className="table-wrap mt-5">
-          <table>
-            <thead>
-              <tr>
-                <th>User</th>
-                <th>Role</th>
-                <th>System role</th>
-                <th>Status</th>
-                <th>Mail</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((user) => (
-                <tr key={user.id}>
-                  <td>
-                    <strong>{user.name}</strong>
-                    <span>{user.email}</span>
-                  </td>
-                  <td>
-                    <select value={user.role} disabled={savingUserId === user.id} onChange={(event) => void updateUser(user, { role: event.target.value as UserRole })}>
-                      {roles.map((role) => <option key={role} value={role}>{role}</option>)}
-                    </select>
-                  </td>
-                  <td>
-                    <select value={user.systemRole} disabled={savingUserId === user.id} onChange={(event) => void updateUser(user, { systemRole: event.target.value as SystemRole })}>
-                      {systemRoles.map((role) => <option key={role} value={role}>{role}</option>)}
-                    </select>
-                    <div className="mt-2"><StatusBadge value={user.systemRole} /></div>
-                  </td>
-                  <td>
-                    <select value={user.status} disabled={savingUserId === user.id} onChange={(event) => void updateUser(user, { status: event.target.value as UserStatus })}>
-                      {statuses.map((status) => <option key={status} value={status}>{status}</option>)}
-                    </select>
-                    <div className="mt-2"><StatusBadge value={user.status} /></div>
-                  </td>
-                  <td>
-                    <span className={user.mailAddress ? "badge-success" : "badge-muted"}>{user.mailAddress || "not assigned"}</span>
-                  </td>
-                  <td>
-                    <div className="flex flex-wrap gap-2">
-                      <Link className="icon-link" to={`/admin/users/${user.id}`} title="User detail"><SlidersHorizontal className="h-4 w-4" /></Link>
-                      <Link className="icon-link" to={`/admin/users/${user.id}/permissions`} title="Permissions"><KeyRound className="h-4 w-4" /></Link>
-                      <button className="icon-link" type="button" onClick={() => openMailModal(user)} title="Assign mailbox" disabled={Boolean(user.mailAddress)}>
-                        <Mail className="h-4 w-4" />
-                      </button>
-                      <button className="button-danger-icon" type="button" onClick={() => setDeleteTarget(user)} title="Delete user" disabled={user.status === "deleted"}>
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
+      {filters.mail && <p className="user-filter-note inline-help">Mailbox filters exclude deleted accounts and mailboxes.</p>}
+      {requestedEdit ? <LoadingBlock label="Checking account…" /> :
+        !current ? <LoadingBlock label="Loading users…" /> :
+        current.error ? <div className="user-load-error alert-error" role="alert">
+          {current.error}
+          <button type="button" className="secondary-button" onClick={() => setRefresh((v) => v + 1)}>Retry</button>
+        </div> :
+        data && data.users.length ? <>
+          <div className="user-list-tools">
+            <p role="status">{start + 1}–{start + data.users.length} of {data.total} {data.total === 1 ? "user" : "users"}
+              {page === lastPage && <span> · End of results</span>}
+            </p>
+            {lastPage > 1 && <nav aria-label="User pages">
+              <button type="button" aria-label="First page" disabled={page === 1} onClick={() => goToPage(1)}><ChevronsLeft size={17} /></button>
+              <button type="button" aria-label="Previous page" disabled={page === 1} onClick={() => goToPage(page - 1)}><ChevronLeft size={17} /></button>
+              <span>Page {page} of {lastPage}</span>
+              <button type="button" aria-label="Next page" disabled={page === lastPage} onClick={() => goToPage(page + 1)}><ChevronRight size={17} /></button>
+              <button type="button" aria-label="Last page" disabled={page === lastPage} onClick={() => goToPage(lastPage)}><ChevronsRight size={17} /></button>
+            </nav>}
+          </div>
+          <table className="user-table" aria-label="Users">
+            <thead><tr><th>User</th><th>Account role</th><th>System role</th><th>Status</th><th>Mailbox</th><th>Actions</th></tr></thead>
+            <tbody>{data.users.map((user) => <UserRow key={user.id} actor={actor} user={user} entry={entry}
+              remember={remember} open={setDialog} />)}</tbody>
           </table>
-          {!users.length ? (
-            <div className="mt-4">
-              <EmptyState title="No users found" description="Adjust the search or filters to find matching accounts." />
-            </div>
-          ) : null}
-        </div>
-        )}
-      </div>
-
-      <Modal
-        open={createOpen}
-        title="Add ChemVault account"
-        description="Create a main account manually and optionally assign a ChemVault mailbox."
-        onClose={() => setCreateOpen(false)}
-        footer={
-          <>
-            <button className="secondary-button" type="button" onClick={() => setCreateOpen(false)} disabled={createSaving}>Cancel</button>
-            <button className="primary-button" type="submit" form="create-user-form" disabled={createSaving}>
-              {createSaving ? <ButtonSpinner label="Creating..." /> : "Create account"}
+          {lastPage > 1 && <div className="user-list-end">
+            <button type="button" onClick={() => { window.scrollTo(0, 0); root.current?.querySelector("input")?.focus({ preventScroll: true }); }}>
+              Back to filters
             </button>
-          </>
-        }
-      >
-        <form id="create-user-form" className="grid gap-5" onSubmit={createUser}>
-          <div className="form-grid">
-            <label>
-              Display name
-              <input value={createForm.name} onChange={(event) => handleCreateNameChange(event.target.value)} required />
-            </label>
-            <label>
-              Primary email
-              <input value={createForm.email} onChange={(event) => handleCreateEmailChange(event.target.value)} type="email" required />
-            </label>
-            <label>
-              Temporary password
-              <input
-                value={createForm.password}
-                onChange={(event) => updateCreateForm({ password: event.target.value })}
-                type="password"
-                minLength={8}
-                placeholder="Optional"
-                autoComplete="new-password"
-              />
-              <span className="inline-help">Leave blank for SSO-only access until a password is set later.</span>
-            </label>
-            <label>
-              Institution
-              <input value={createForm.institution} onChange={(event) => updateCreateForm({ institution: event.target.value })} />
-            </label>
-            <label>
-              Field of interest
-              <input value={createForm.fieldOfInterest} onChange={(event) => updateCreateForm({ fieldOfInterest: event.target.value })} />
-            </label>
-            <label>
-              Account role
-              <select value={createForm.role} onChange={(event) => updateCreateForm({ role: event.target.value as UserRole })}>
-                {roles.map((role) => <option key={role} value={role}>{role}</option>)}
-              </select>
-            </label>
-            <label>
-              System role
-              <select value={createForm.systemRole} onChange={(event) => updateCreateForm({ systemRole: event.target.value as SystemRole })}>
-                {systemRoles.map((role) => <option key={role} value={role}>{role}</option>)}
-              </select>
-            </label>
-            <label>
-              Status
-              <select value={createForm.status} onChange={(event) => updateCreateForm({ status: event.target.value as UserStatus })}>
-                {creatableStatuses.map((status) => <option key={status} value={status}>{status}</option>)}
-              </select>
-            </label>
-          </div>
-
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={createForm.assignMailbox}
-                onChange={(event) => updateCreateForm({
-                  assignMailbox: event.target.checked,
-                  mailAddress: createForm.mailAddress || suggestMailAddress(createForm.email),
-                  mailDisplayName: createForm.mailDisplayName || createForm.name,
-                })}
-              />
-              Assign ChemVault mailbox now
-            </label>
-
-            {createForm.assignMailbox ? (
-              <div className="mt-4 grid gap-4">
-                <div className="form-grid">
-                  <label>
-                    Mail address
-                    <input value={createForm.mailAddress} onChange={(event) => updateCreateForm({ mailAddress: event.target.value })} required />
-                  </label>
-                  <label>
-                    Mail display name
-                    <input value={createForm.mailDisplayName} onChange={(event) => updateCreateForm({ mailDisplayName: event.target.value })} />
-                  </label>
-                  <label>
-                    Quota MB
-                    <input type="number" min={0} value={createForm.mailboxQuotaMb} onChange={(event) => updateCreateForm({ mailboxQuotaMb: Number(event.target.value) })} />
-                  </label>
-                </div>
-                <label>
-                  Aliases
-                  <input value={createForm.aliases} onChange={(event) => updateCreateForm({ aliases: event.target.value })} placeholder="alias@chemvault.science, ..." />
-                </label>
-                <p className="text-sm text-slate-500">
-                  Mail access, send, receive, and login behavior follows the role assigned in ChemVault Mail.
-                </p>
-              </div>
-            ) : null}
-          </div>
-        </form>
-      </Modal>
-
-      <Modal
-        open={Boolean(mailTarget)}
-        title="Assign ChemVault mailbox"
-        description={mailTarget ? `Create a mailbox for ${mailTarget.email}.` : undefined}
-        onClose={() => setMailTarget(null)}
-        footer={
-          <>
-            <button className="secondary-button" type="button" onClick={() => setMailTarget(null)} disabled={mailSaving}>Cancel</button>
-            <button className="primary-button" type="submit" form="quick-mailbox-form" disabled={mailSaving}>
-              {mailSaving ? <ButtonSpinner label="Assigning..." /> : "Assign mailbox"}
-            </button>
-          </>
-        }
-      >
-        <form id="quick-mailbox-form" className="grid gap-4" onSubmit={createMailbox}>
-          <div className="form-grid">
-            <label>
-              Mail address
-              <input value={mailForm.mailAddress} onChange={(event) => setMailForm({ ...mailForm, mailAddress: event.target.value })} required />
-            </label>
-            <label>
-              Display name
-              <input value={mailForm.displayName} onChange={(event) => setMailForm({ ...mailForm, displayName: event.target.value })} />
-            </label>
-            <label>
-              Quota MB
-              <input type="number" min={0} value={mailForm.mailboxQuotaMb} onChange={(event) => setMailForm({ ...mailForm, mailboxQuotaMb: Number(event.target.value) })} />
-            </label>
-          </div>
-          <label>
-            Aliases
-            <input value={mailForm.aliases} onChange={(event) => setMailForm({ ...mailForm, aliases: event.target.value })} placeholder="alias@chemvault.science, ..." />
-          </label>
-          <p className="text-sm text-slate-500">
-            Mail access, send, receive, and login behavior follows the role assigned in ChemVault Mail.
-          </p>
-        </form>
-      </Modal>
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title={deleteTarget && isDeletionPending(deleteTarget) ? "Remove pending user?" : "Delete user?"}
-        description={deleteTarget ? deleteDescription(deleteTarget) : ""}
-        confirmLabel={deleteTarget && isDeletionPending(deleteTarget) ? "Remove user" : "Delete user"}
-        tone="danger"
-        busy={savingUserId === deleteTarget?.id}
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={() => deleteTarget ? void deleteUser(deleteTarget) : undefined}
-      />
-    </section>
-  );
-}
-
-function suggestMailAddress(email: string): string {
-  const localPart = email.split("@")[0].replace(/[^a-z0-9._-]/gi, ".").replace(/\.+/g, ".").replace(/^\.|\.$/g, "").toLowerCase();
-  return localPart ? `${localPart}@chemvault.science` : "";
-}
-
-function isDeletionPending(user: User): boolean {
-  return user.status === "deletion_pending" || user.globalStatus === "deletion_pending";
-}
-
-function deleteDescription(user: User): string {
-  if (isDeletionPending(user)) {
-    return `This account is already blocked for deletion. This will remove the local account record for ${user.email} even if a remote lifecycle service is still failing now.`;
-  }
-  return `This will keep one deletion audit record for ${user.email}, revoke sessions, remove provider links, and delete the user account.`;
+            {page < lastPage && <button type="button" onClick={() => goToPage(page + 1)}>Show next {Math.min(pageSize, data.total - start - data.users.length)}</button>}
+          </div>}
+        </> :
+        <EmptyState title={filtered ? "No matching users" : "No users yet"}
+          description={filtered ? "Try a different name, email or filter." : "New accounts will appear here."}
+          action={filtered ? <button type="button" className="secondary-button" onClick={resetFilters}>Clear filters</button> : undefined} />}
+    </div>
+    {dialog?.mode === "create" && <AddUserDialog {...props} />}
+    {dialog?.mode === "edit" && <EditUserDialog {...props} target={dialog.target} />}
+    {dialog?.mode === "mail" && <AssignUserMailbox {...props} target={dialog.target} />}
+    {dialog?.mode === "delete" && <DeleteUserDialog {...props} target={dialog.target} />}
+  </section>;
 }

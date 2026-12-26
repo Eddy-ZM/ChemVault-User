@@ -8,7 +8,12 @@ import {
   loadEffectivePermissionKeys,
   makeAuditDetails,
 } from "../functions/_shared/permissions";
-import { defaultRolePermissions, permissionSeeds } from "../functions/_shared/permissionCatalog";
+import {
+  defaultRolePermissions,
+  pageCatalog,
+  pagePermissionGroups,
+  permissionSeeds,
+} from "../functions/_shared/permissionCatalog";
 import type { AccessSnapshot, UserRow } from "../functions/_shared/types";
 import { buildDeletedUserRecord } from "../functions/_shared/userDeletion";
 
@@ -245,6 +250,22 @@ describe("permission evaluation", () => {
     }
 
     expect(defaultRolePermissions.admin).toContain("service:chemvault_main_admin:access");
+  });
+
+  it("groups every catalog page with valid, non-overlapping permission keys", () => {
+    expect(pagePermissionGroups.map((group) => group.key)).toEqual(pageCatalog.map((page) => page.key));
+
+    const knownPermissionKeys = new Set(permissionSeeds.map((permission) => permission.key));
+    const groupedPermissionKeys = pagePermissionGroups.flatMap((group) => group.permissionKeys);
+    expect(new Set(groupedPermissionKeys).size).toBe(groupedPermissionKeys.length);
+
+    for (const group of pagePermissionGroups) {
+      expect(group.permissionKeys).toContain(`page:${group.key}:view`);
+      for (const permissionKey of group.permissionKeys) expect(knownPermissionKeys.has(permissionKey)).toBe(true);
+    }
+
+    expect(groupedPermissionKeys).not.toContain("api:read");
+    expect(groupedPermissionKeys).not.toContain("service:chemvault_file:access");
   });
 
   it("defines and evaluates the UoM Student Representative Mail System access permission", () => {

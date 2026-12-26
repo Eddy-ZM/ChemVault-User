@@ -17,5 +17,5 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "include": ["src"]
+  "include": ["src", "functions/_shared/returnTo.ts", "functions/_shared/accessPolicy.ts", "functions/_shared/adminMailValidation.ts"]
 }

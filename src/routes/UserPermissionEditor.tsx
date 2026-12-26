@@ -1,371 +1,201 @@
-import { useEffect, useMemo, useState } from "react";
-import { Ban, Check, RotateCcw, Save, Search } from "lucide-react";
-import { Link, useParams } from "react-router-dom";
-import { ApiClientError, apiRequest } from "../lib/api";
-import {
-  getCategoryDisplay,
-  getPermissionDependency,
-  getPermissionDisplay,
-  permissionSearchText,
-  sortPermissionCategories,
-  type PermissionDependency,
-} from "../lib/permissionDisplay";
-import type { PermissionDefinition, PermissionEffect, PermissionGrant } from "../lib/types";
-import { ButtonSpinner, LoadingBlock, SaveBar } from "../components/UiPrimitives";
-import { useToast } from "../components/Toast";
+import { useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, ShieldCheck } from "lucide-react";
+import { Link } from "react-router-dom";
+import { AccessReview, AccessWarning, useAccessEditor } from "../components/AccessReview";
+import { EffectiveResult, matchesDecision, ResultBadge, useAccessFilter, type AccessFilter } from "../components/EffectiveAccess";
+import { useManagedUser } from "../components/ManagedUser";
+import { getPermissionDisplay } from "../lib/permissionDisplay";
+import { levelInputs, permissionRows, reasons, resultLabel, serviceName, describeDecision,
+  type LocalEffect, type PagePermissionLevel } from "../lib/adminAccess";
+import { qtmPermission, evaluateAccessPath } from "../../functions/_shared/accessPolicy";
 
-type LocalEffect = PermissionEffect;
+// Retain the public helpers used by the existing grouped-editor regression suite.
+export { buildPageDraft, buildPermissionDraft, buildPermissionPageGroups, getPagePermissionLevel } from "../lib/adminAccess";
 
-interface PermissionState {
-  permissionAllowed: boolean;
-  usable: boolean;
-  dependency: PermissionDependency | null;
-  dependencyAllowed: boolean;
-  label: string;
-  tone: "allow" | "deny" | "warning";
-}
-
-interface PermissionEditorResponse {
-  userId: string;
-  systemRole: string;
-  permissions: PermissionGrant[];
-  rolePermissions: PermissionGrant[];
-  effectivePermissions: string[];
-  bootstrapPermissions: string[];
-  definitions: PermissionDefinition[];
-}
-
-type PermissionEditorPatchResponse = Omit<PermissionEditorResponse, "definitions" | "systemRole">;
+const levels = [
+  { value: "denied", label: "Denied" },
+  { value: "read", label: "Read only" },
+  { value: "manage", label: "Manage" },
+] as const;
+type Row = ReturnType<typeof permissionRows>[number];
+type Model = ReturnType<typeof useAccessEditor>;
 
 export function UserPermissionEditor() {
-  const { id } = useParams();
-  const { notify } = useToast();
-  const [data, setData] = useState<PermissionEditorResponse | null>(null);
-  const [draft, setDraft] = useState<Record<string, LocalEffect>>({});
-  const [savedDraft, setSavedDraft] = useState<Record<string, LocalEffect>>({});
-  const [query, setQuery] = useState("");
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  async function load() {
-    if (!id) return;
-    try {
-      const body = await apiRequest<PermissionEditorResponse>(`/api/admin/users/${id}/permissions`);
-      const nextDraft = buildTwoStateDraft(body);
-      setData(body);
-      setDraft(nextDraft);
-      setSavedDraft(nextDraft);
-      setError("");
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "Permissions failed to load.";
-      setError(message);
-      notify({ title: "Permissions failed to load", description: message, tone: "error" });
-    }
-  }
-
-  useEffect(() => {
-    void load();
-  }, [id]);
-
-  const grouped = useMemo(() => {
-    const map = new Map<string, PermissionDefinition[]>();
-    const needle = query.trim().toLowerCase();
-    for (const item of data?.definitions || []) {
-      if (needle && !permissionSearchText(item).toLowerCase().includes(needle)) continue;
-      const list = map.get(item.category) || [];
-      list.push(item);
-      map.set(item.category, list);
-    }
-    return [...map.entries()].sort(sortPermissionCategories);
-  }, [data, query]);
-
-  async function save() {
-    if (!id || !data) return;
-    setSaving(true);
-    const permissions = data.definitions.map((definition) => ({
-      key: definition.key,
-      effect: (draft[definition.key] === "allow" ? "allow" : "deny") as PermissionEffect,
-    }));
-    try {
-      const body = await apiRequest<PermissionEditorPatchResponse>(`/api/admin/users/${id}/permissions`, {
-        method: "PATCH",
-        body: JSON.stringify({ permissions }),
-      });
-      const nextData = { ...data, ...body };
-      const nextDraft = buildTwoStateDraft(nextData);
-      setData(nextData);
-      setDraft(nextDraft);
-      setSavedDraft(nextDraft);
-      setMessage("Permissions saved.");
-      notify({ title: "Permissions saved", tone: "success" });
-    } catch (err) {
-      const message = err instanceof ApiClientError ? err.message : "Permission save failed.";
-      notify({ title: "Permission save failed", description: message, tone: "error" });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  function setEffect(key: string, effect: LocalEffect) {
-    setDraft((current) => ({ ...current, [key]: effect }));
-    setMessage("");
-  }
-
-  function setCategoryEffect(category: string, effect: LocalEffect) {
-    if (!data) return;
-    const keys = data.definitions.filter((definition) => definition.category === category).map((definition) => definition.key);
-    setDraft((current) => ({
-      ...current,
-      ...Object.fromEntries(keys.map((key) => [key, effect])),
-    }));
-    setMessage("");
-  }
-
-  function resetDraft() {
-    setDraft(savedDraft);
-    setMessage("");
-  }
-
-  if (error) return <section className="page-section"><div className="alert-error">{error}</div></section>;
-  if (!data) return <section className="page-section"><LoadingBlock label="Loading permissions..." /></section>;
-
-  const previewEffective = getPreviewEffectivePermissions(draft);
-  const states = new Map(data.definitions.map((definition) => [definition.key, getAccessState(definition, previewEffective)]));
-  const directAllows = Object.values(draft).filter((effect) => effect === "allow").length;
-  const directDenies = Object.values(draft).filter((effect) => effect === "deny").length;
-  const usableCount = [...states.values()].filter((state) => state.usable).length;
-  const serviceBlockedCount = [...states.values()].filter(
-    (state) => state.permissionAllowed && !state.dependencyAllowed,
-  ).length;
-  const dirtyCount = new Set([...Object.keys(draft), ...Object.keys(savedDraft)]).size
-    ? [...new Set([...Object.keys(draft), ...Object.keys(savedDraft)])].filter((key) => draft[key] !== savedDraft[key]).length
-    : 0;
+  const model = useAccessEditor("permissions");
+  const { access, preview, changes, stage, qtm, locked } = model;
+  const [bulk, setBulk] = useState<"denied" | "inherit" | "">("");
+  const rows = useMemo(() => permissionRows(access, preview, changes), [access, preview, changes]);
+  const { controls, visible, needle, focused, filter } = useAccessFilter(rows, "groups", true, model.search);
+  const privileged = ["owner", "super_admin"].includes(access.systemRole);
+  const matchedPages = visible.filter((row) => row.path && !operationMatch(row, needle));
+  const hasQtm = access.definitions.some(({ key }) => key === qtmPermission);
 
   return (
-    <section className="page-section">
-      <div className="section-heading">
-        <div>
-          <p className="label">User Permission Editor</p>
-          <h1>Direct permissions</h1>
-          <p className="text-sm text-slate-500">
-            Set each permission to Allow or Deny. Mail runtime permissions follow Mail role assignment.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button type="button" className="secondary-button" onClick={resetDraft} disabled={!dirtyCount || saving}><RotateCcw className="h-4 w-4" />Reset</button>
-          <button type="button" className="primary-button" onClick={() => void save()} disabled={!dirtyCount || saving}>
-            {saving ? <ButtonSpinner label="Saving..." /> : <><Save className="h-4 w-4" />Save</>}
-          </button>
+    <>
+      <div className="admin-section-title">
+        <div><h2>Page permissions</h2>
+          <p>Choose a page level or expand individual actions. Results check account, service and page rules. Local routes can use separate sign-in or role checks.</p>
         </div>
       </div>
-      {message ? <div className="alert-success">{message}</div> : null}
-      <div className="settings-panel">
-        <div className="grid gap-4 lg:grid-cols-[1fr_auto] lg:items-end">
-          <label className="relative">
-            <Search className="pointer-events-none absolute left-3 top-[38px] h-4 w-4 text-slate-400" />
-            Search permissions
-            <input
-              className="pl-9"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search pages, files, docs, admin actions..."
-            />
-          </label>
-          <Link to={`/admin/users/${id}`} className="secondary-button">Back to user</Link>
-        </div>
-        <div className="permission-summary-grid">
-          <div>
-            <span>System role</span>
-            <strong>{formatSystemRole(data.systemRole)}</strong>
-          </div>
-          <div>
-            <span>Usable now</span>
-            <strong>{usableCount}</strong>
-          </div>
-          <div>
-            <span>Blocked by service</span>
-            <strong>{serviceBlockedCount}</strong>
-          </div>
-          <div>
-            <span>Direct allow</span>
-            <strong>{directAllows}</strong>
-          </div>
-          <div>
-            <span>Direct deny</span>
-            <strong>{directDenies}</strong>
-          </div>
-        </div>
+      <AccessWarning model={model} />
+      {privileged && <p className="admin-notice">Owner and super admin access overrides ordinary rules. QTM Workspace and Representative Mail have separate rules.</p>}
+      {hasQtm && <WorkspaceGrant model={model} />}
+      <div className="admin-panel access-table">
+        {controls}
+        {visible.length > 0 && <div className="access-batch">
+          <h3>Effective access · policy</h3>
+          {matchedPages.length > 1 && !privileged && !locked && !qtm && <div>
+            <select aria-label="Bulk page rule" value={bulk} onChange={(event) => setBulk(event.target.value as typeof bulk)}>
+              <option value="">Page + actions</option>
+              <option value="denied">Deny access</option>
+              <option value="inherit">Restore inheritance</option>
+            </select>
+            <button type="button" className="secondary-button" disabled={!bulk} onClick={() => {
+              if (bulk) stage(matchedPages.flatMap(({ group }) => levelInputs(group, bulk)));
+              setBulk("");
+            }}>Apply to {matchedPages.length} shown pages</button>
+          </div>}
+        </div>}
+        {visible.map((row) => <PermissionRow key={row.key} row={row} model={model} needle={needle} filter={filter} initiallyOpen={row.key === focused}
+          readOnly={locked || qtm || (privileged && row.key !== "representative_mail")} />)}
       </div>
-      {serviceBlockedCount ? (
-        <div className="permission-consistency-warning">
-          {serviceBlockedCount} permission{serviceBlockedCount === 1 ? "" : "s"} are allowed by role or direct rules but are not usable
-          because the required service access is blocked. Grant the service access first, or explicitly deny the dependent permissions.
-        </div>
-      ) : null}
-
-      {grouped.map(([category, permissions]) => (
-        <div key={category} className="settings-panel">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-950">{getCategoryDisplay(category).label}</h2>
-              <p className="mt-1 text-sm text-slate-500">{getCategoryDisplay(category).description}</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {(["allow", "deny"] as LocalEffect[]).map((effect) => (
-                <button key={effect} className="secondary-button h-8 px-3 text-xs" type="button" onClick={() => setCategoryEffect(category, effect)}>
-                  {categoryActionLabel(effect)}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="mt-4 grid gap-3">
-            {permissions.map((permission) => {
-              const effect = draft[permission.key] || "deny";
-              const display = getPermissionDisplay(permission);
-              const state = states.get(permission.key) || getAccessState(permission, previewEffective);
-              const canAllowDependency = state.dependency && data.definitions.some((definition) => definition.key === state.dependency?.permissionKey);
-              return (
-                <div
-                  key={permission.key}
-                  className={`permission-card permission-card-${state.tone}`}
-                  data-permission-key={permission.key}
-                  data-permission-state={state.tone}
-                >
-                  <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3>{display.title}</h3>
-                        <span className={`permission-outcome permission-outcome-${state.tone}`}>
-                          {state.label}
-                        </span>
-                      </div>
-                      <p>{display.summary}</p>
-                      {state.dependency ? (
-                        <div className={state.dependencyAllowed ? "permission-dependency permission-dependency-ok" : "permission-dependency permission-dependency-blocked"}>
-                          <span>
-                            Requires <strong>{state.dependency.label}</strong> service access.
-                            {state.dependencyAllowed ? " Requirement satisfied." : " Requirement blocked."}
-                          </span>
-                          {!state.dependencyAllowed && canAllowDependency ? (
-                            <button
-                              className="secondary-button h-8 px-3 text-xs"
-                              type="button"
-                              onClick={() => setEffect(state.dependency!.permissionKey, "allow")}
-                            >
-                              Set required service to Allow
-                            </button>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <div className="permission-dependency permission-dependency-gate">
-                          Service entry gate. Dependent pages and feature permissions require this first.
-                        </div>
-                      )}
-                      <div className="permission-technical-key">Technical key: {permission.key}</div>
-                    </div>
-                    <div className="segmented">
-                      {(["allow", "deny"] as LocalEffect[]).map((option) => (
-                        <button
-                          key={option}
-                          type="button"
-                          className={`segment-button ${effect === option ? `segment-active segment-${option}` : ""}`}
-                          data-permission-option={option}
-                          onClick={() => setEffect(permission.key, option)}
-                        >
-                          <span className="inline-flex items-center gap-1.5">
-                            {option === "allow" ? <Check className="h-3.5 w-3.5" /> : <Ban className="h-3.5 w-3.5" />}
-                            {effectLabel(option)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-      <SaveBar dirtyCount={dirtyCount} saving={saving} onReset={resetDraft} onSave={() => void save()} />
-    </section>
+      <AccessReview model={model} />
+    </>
   );
 }
 
-function effectLabel(effect: LocalEffect): string {
-  if (effect === "allow") return "Allow";
-  return "Deny";
+function WorkspaceGrant({ model }: { model: Model }) {
+  const { access, preview, draft, locked, changes, qtm, stage } = model;
+  const direct = draft.permissions[qtmPermission];
+  const occupied = !qtm && changes.length > 0;
+  const outcome = evaluateAccessPath(preview, { permission: qtmPermission });
+  const eligible = access.bootstrapPermissions.includes(qtmPermission);
+  const blocked = outcome.blockedBy === "account" || access.rolePermissions.some(({ key, effect }) => key === qtmPermission && effect === "deny");
+  const disabled = locked || !access.canManageQtm || occupied || blocked;
+  const saved = access.permissions.find(({ key }) => key === qtmPermission)?.effect ?? "inherit";
+  return (
+    <div className="admin-panel workspace-access">
+      <ShieldCheck size={20} aria-hidden="true" />
+      <div>
+        <h3>QTM Workspace {qtm && <span className="preview-label">Preview</span>}</h3>
+        <div className="grant-note">{direct === "inherit" ? "Account default" : direct === "allow" ? "Direct allow" : "Direct deny"}
+          {direct !== "inherit" && access.canManageQtm && !qtm && <button className="admin-link remove-rule" type="button"
+            disabled={disabled} onClick={() => stage([{ domain: "permissions", key: qtmPermission, value: "inherit" }])}>
+            Restore default
+          </button>}
+        </div>
+        <p id="qtm-access-policy">{!eligible ? "Reserved for the designated personal account. Roles and bulk edits cannot grant access."
+          : !access.canManageQtm ? "Only the designated administrator can change their own workspace access."
+          : blocked ? "An account or role restriction currently blocks access."
+          : occupied ? "Save or reset other changes before editing QTM Workspace."
+          : "Turning off workspace access keeps your work and your User Center access intact."}</p>
+      </div>
+      <div className="workspace-toggle">
+        <ResultBadge decision={outcome} />
+        <button type="button" role="switch" aria-label="Allow QTM Workspace" aria-describedby="qtm-access-policy"
+          aria-checked={outcome.allowed === true} disabled={disabled} className="access-switch"
+          onClick={() => stage([{ domain: "permissions", key: qtmPermission, value: qtm ? saved : outcome.allowed ? "deny" : "allow" }])}>
+          <span />
+        </button>
+      </div>
+      {qtm && <small className="workspace-note">Save or reset this change before editing other permissions.</small>}
+    </div>
+  );
 }
 
-function categoryActionLabel(effect: LocalEffect): string {
-  if (effect === "allow") return "Set all to Allow";
-  return "Set all to Deny";
+function operationMatch(row: Row, needle: string) {
+  if (!needle || row.primarySearch.includes(needle)) return false;
+  return row.actions.some((action) => action.search.includes(needle));
 }
 
-function formatSystemRole(role: string): string {
-  return role.replace(/_/g, " ").replace(/\b\w/g, (match) => match.toUpperCase());
-}
-
-function getAccessState(permission: PermissionDefinition, effective: Set<string>): PermissionState {
-  const permissionAllowed = effective.has(permission.key);
-  const dependency = getPermissionDependency(permission);
-  const dependencyAllowed = !dependency || effective.has(dependency.permissionKey);
-
-  if (permissionAllowed && dependencyAllowed) {
-    return {
-      permissionAllowed,
-      usable: true,
-      dependency,
-      dependencyAllowed,
-      label: "Usable now",
-      tone: "allow",
-    };
-  }
-
-  if (permissionAllowed && !dependencyAllowed) {
-    return {
-      permissionAllowed,
-      usable: false,
-      dependency,
-      dependencyAllowed,
-      label: "Blocked by service access",
-      tone: "warning",
-    };
-  }
-
-  return {
-    permissionAllowed,
-    usable: false,
-    dependency,
-    dependencyAllowed,
-    label: "Permission blocked",
-    tone: "deny",
+function PermissionRow({ row, model, needle, filter, readOnly, initiallyOpen }: {
+  row: Row; model: Model; needle: string; filter: AccessFilter; readOnly: boolean; initiallyOpen: boolean;
+}) {
+  const { base, listState } = useManagedUser();
+  const { preview, draft, stage } = model;
+  const { group, level, outcome, actions } = row;
+  const [expanded, setExpanded] = useState(initiallyOpen);
+  const [closedQuery, setClosedQuery] = useState("");
+  const page = Boolean(group.path);
+  const byName = operationMatch(row, needle);
+  const match = byName || (!page && filter !== "All");
+  const selection = filter + "/" + needle;
+  const open = match ? selection !== closedQuery : expanded;
+  const visibleActions = actions.filter((action) => (!byName || action.search.includes(needle)) &&
+    (page || matchesDecision(action.decision, action.changed, filter)));
+  const canManage = group.managementPermissions.length > 0;
+  const exceptions = actions.filter(({ definition }) => draft.permissions[definition.key] === "deny").length;
+  const allowed = actions.filter(({ decision }) => decision.allowed).length;
+  const direct = draft.pages[row.key];
+  const changeLevel = (value: Exclude<PagePermissionLevel, "mixed"> | "inherit") => {
+    stage(levelInputs(group, value));
+    if (value === "manage") setExpanded(true);
   };
-}
-
-function getPreviewEffectivePermissions(draft: Record<string, LocalEffect>): Set<string> {
-  return new Set(Object.entries(draft).filter(([, effect]) => effect === "allow").map(([key]) => key));
-}
-
-function buildTwoStateDraft(input: {
-  definitions: PermissionDefinition[];
-  permissions: PermissionGrant[];
-  effectivePermissions: string[];
-  bootstrapPermissions?: string[];
-}): Record<string, LocalEffect> {
-  const direct = new Map(input.permissions.map((grant) => [grant.key, grant.effect]));
-  const effective = new Set(input.effectivePermissions);
-  const bootstrap = new Set(input.bootstrapPermissions || []);
-
-  return Object.fromEntries(
-    input.definitions.map((definition) => {
-      const directEffect = direct.get(definition.key);
-      const effect = directEffect === "allow" || directEffect === "deny"
-        ? directEffect
-        : effective.has(definition.key) || bootstrap.has(definition.key)
-          ? "allow"
-          : "deny";
-      return [definition.key, effect];
-    }),
+  return (
+    <div data-permission-page={row.key} data-permission-level={level} data-changed={row.changed || undefined} className="permission-group">
+      <div className="access-row permission-row">
+        <button type="button" className="permission-disclosure" aria-expanded={open}
+          onClick={() => match ? setClosedQuery(open ? selection : "") : setExpanded(!open)}>
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          <span className="access-name">
+            <strong>{row.name}</strong>
+            <small>{page ? (direct === "inherit" ? "Page inherits" : "Page · " + direct) : "Individual rules"}
+              {level === "mixed" && " · Mixed"}{exceptions > 0 && " · " + exceptions + " denied"}
+              {page && !canManage && " · No manage actions"}
+            </small>
+          </span>
+        </button>
+        {page
+          ? <EffectiveResult row={row} data={preview} scope="permissions" />
+          : <div className="access-name"><strong>{allowed} of {actions.length} allowed</strong>
+              <small>{row.changed ? "Unsaved preview · " : ""}{row.key === "representative_mail" ? "Entry · " + resultLabel(outcome) : "Individual results"}</small>
+            </div>}
+        {page && !match ? (
+          <div className="level-choices" role="group" aria-label={"Access level for " + row.name}>
+            {levels.map(({ value, label }) => <button key={value} type="button" aria-label={label} aria-pressed={level === value}
+              title={value === "manage" && !canManage ? "No management actions are defined" : label + " for this page and all its actions"}
+              disabled={readOnly || (value === "manage" && !canManage)} onClick={() => changeLevel(value)}>
+              {label}
+            </button>)}
+          </div>
+        ) : <span className="admin-muted">{match ? "Matching actions" : "Expand to edit individual grants"}</span>}
+      </div>
+      {open && <div className="permission-actions">
+        {page && <div className="action-summary">
+          <div>
+            <strong>{canManage ? allowed + " of " + actions.length + " actions available" : "This page has no management actions."}</strong>
+            <p>{row.path} · {row.key}</p>
+            {outcome.service && outcome.serviceKey && <p>Requires <Link className="admin-link" state={listState}
+              to={base + "/services?key=" + encodeURIComponent(outcome.serviceKey)}>{serviceName(preview, outcome.serviceKey)}</Link> · {reasons[outcome.service.reason]}</p>}
+          </div>
+          {!match && <button className="secondary-button" type="button" disabled={readOnly} onClick={() => changeLevel("inherit")}>
+            Inherit page and all {actions.length} actions
+          </button>}
+        </div>}
+        {row.key === "representative_mail" && <p>Entry requires an individual grant or designated identity. Full feature access defaults to allowed only after entry is confirmed.</p>}
+        {row.key === "service_rules" && <p>Direct service status takes precedence over these grants. <Link className="admin-link" state={listState} to={base + "/services"}>Review services</Link></p>}
+        {visibleActions.map(({ definition, decision, grant, changed, saved }) => {
+          const { key } = definition;
+          const display = getPermissionDisplay(definition);
+          return <div key={key} className="access-action" data-action={key}>
+            <div className="access-name">
+              <strong>{display.title}</strong><code>{key}</code>
+              <small>{display.summary}</small>
+            </div>
+            <div>
+              {changed && <span className="preview-label">Preview</span>} <ResultBadge decision={decision} />
+              <small>{reasons[grant.reason]}{grant.reason !== decision.reason && " · " + describeDecision(preview, decision)}</small>
+              {changed && <small>Saved · {resultLabel(saved)}</small>}
+            </div>
+            <label className="override-select"><span>Direct rule</span>
+              <select aria-label={key + " direct rule"} disabled={readOnly} value={draft.permissions[key]}
+                onChange={(event) => stage([{ domain: "permissions", key, value: event.target.value as LocalEffect }])}>
+                <option value="inherit">Inherit</option><option value="allow">Allow</option><option value="deny">Deny</option>
+              </select>
+            </label>
+          </div>;
+        })}
+      </div>}
+    </div>
   );
 }

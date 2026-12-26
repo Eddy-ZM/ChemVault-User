@@ -1,84 +1,108 @@
-import { LogOut, Menu, Search, UserRound } from "lucide-react";
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { ChevronDown, LogOut, Menu, Search, UserRound } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import type { DraftState } from "../lib/useUnsavedChanges";
 import { useAuth } from "../lib/auth";
 import { UserAvatar } from "./UserAvatar";
 import { ConfirmDialog } from "./Modal";
 import { useToast } from "./Toast";
-import { chemVaultLogoSrc } from "./BrandLogo";
+import { SuiteProducts, SuiteHelp } from "./Suite";
 
-export function Topbar({ onMenu, onCommand }: { onMenu: () => void; onCommand: () => void }) {
+export function Topbar({ onMenu, onCommand, draft }: { draft: DraftState; onMenu: () => void; onCommand: () => void }) {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { notify } = useToast();
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const menu = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => setMenuOpen(false), [pathname]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const outside = (event: Event) => {
+      if (!menu.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menuOpen]);
+
   if (!user) return null;
+  const platform = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform;
+  const shortcut = /Mac|iPhone|iPad|iPod/i.test(platform) ? "Cmd K" : "Ctrl K";
 
   async function handleLogout() {
-    await logout();
-    notify({ title: "Signed out", tone: "info" });
-    navigate("/login", { replace: true });
+    setBusy(true);
+    try {
+      await logout();
+      notify({ title: "Signed out", tone: "info" });
+      navigate("/login", { replace: true });
+    } catch {
+      setBusy(false);
+      setConfirmLogout(false);
+      notify({ title: "Could not sign out", description: "Check your connection and try again.", tone: "error" });
+    }
   }
 
   return (
-    <header className="topbar">
-      <div className="flex min-w-0 items-center gap-3">
-        <button className="icon-button lg:hidden" type="button" onClick={onMenu} aria-label="Open navigation">
-          <Menu className="h-4 w-4" />
+    <header className="cv-bar account-bar">
+      <SuiteProducts />
+      <div className="account-actions">
+        <button className="icon-button account-menu-toggle" type="button" onClick={(event) => { event.currentTarget.focus(); onMenu(); }}
+          aria-label="Open navigation" aria-haspopup="dialog"><Menu size={20} /></button>
+        <button className="secondary-button command-button" type="button"
+          onClick={(event) => { event.currentTarget.focus(); onCommand(); }} aria-haspopup="dialog"
+          aria-label={`Find a page in User Center (${shortcut})`}>
+          <Search size={16} /> Find a page <kbd>{shortcut}</kbd>
         </button>
-        <span className="topbar-logo" aria-hidden="true">
-          <img src={chemVaultLogoSrc} alt="" />
-        </span>
-        <div className="min-w-0">
-          <p className="label">ChemVault User Center</p>
-          <h1 className="truncate text-xl font-semibold tracking-[0] text-slate-950 sm:text-2xl">Unified account workspace</h1>
-        </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-        <button className="secondary-button hidden h-10 sm:inline-flex" type="button" onClick={onCommand}>
-          <Search className="h-4 w-4" />
-          Search
-          <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500">⌘K</span>
-        </button>
-        <button className="icon-button sm:hidden" type="button" onClick={onCommand} aria-label="Open command center">
-          <Search className="h-4 w-4" />
-        </button>
-        <div className="relative">
-          <button className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-1.5 pr-3 transition hover:border-cyan-200" type="button" onClick={() => setMenuOpen((value) => !value)}>
+        <SuiteHelp />
+        <div className="profile-disclosure" ref={menu}>
+          <button className="profile-trigger" ref={trigger} type="button" aria-label={`Account menu for ${user.name}`}
+            aria-expanded={menuOpen} aria-controls={menuOpen ? "account-dropdown" : undefined}
+            onClick={() => setMenuOpen(!menuOpen)}>
             <UserAvatar user={user} size="sm" />
-            <div className="hidden text-left sm:block">
-              <p className="max-w-[170px] truncate text-sm font-semibold text-slate-950">{user.name}</p>
-              <p className="max-w-[170px] truncate text-xs text-slate-500">{user.email}</p>
-            </div>
+            <span className="truncate">{user.name}</span>
+            <ChevronDown size={16} />
           </button>
-          {menuOpen ? (
-            <div className="absolute right-0 mt-2 w-72 rounded-lg border border-slate-200 bg-white p-2 shadow-card">
-              <div className="border-b border-slate-100 p-3">
-                <p className="text-sm font-semibold text-slate-950">{user.name}</p>
-                <p className="mt-1 break-all text-xs text-slate-500">{user.email}</p>
-                <p className="mt-2 text-xs font-semibold uppercase tracking-[0.08em] text-cyan-700">{user.systemRole.replace(/_/g, " ")}</p>
+          {menuOpen && (
+            <div className="account-dropdown" id="account-dropdown">
+              <div>
+                <strong>{user.name}</strong>
+                <p>{user.email}</p>
+                <p className="capitalize">{user.systemRole.replace(/_/g, " ")}</p>
               </div>
-              <button className="mt-2 flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-slate-700 transition hover:bg-slate-50" type="button" onClick={() => { setMenuOpen(false); navigate("/settings/profile"); }}>
-                <UserRound className="h-4 w-4" />
-                Profile settings
-              </button>
-              <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-semibold text-red-700 transition hover:bg-red-50" type="button" onClick={() => { setMenuOpen(false); setConfirmLogout(true); }}>
-                <LogOut className="h-4 w-4" />
-                Logout
+              <Link to="/settings/profile" onClick={() => setMenuOpen(false)}>
+                <UserRound size={16} /> Profile settings
+              </Link>
+              <button type="button" disabled={draft.saving} onClick={() => {
+                trigger.current?.focus();
+                setMenuOpen(false);
+                setConfirmLogout(true);
+              }}>
+                <LogOut size={16} /> Sign out
               </button>
             </div>
-          ) : null}
+          )}
         </div>
       </div>
-      <ConfirmDialog
-        open={confirmLogout}
-        title="Log out of ChemVault?"
-        description="Your current browser session will be ended."
-        confirmLabel="Logout"
-        onCancel={() => setConfirmLogout(false)}
-        onConfirm={() => void handleLogout()}
-      />
+      <ConfirmDialog open={confirmLogout} title="Sign out of ChemVault?"
+        description={draft.dirty ? "Signing out discards your unsaved changes and ends this session." : "This ends your session in this browser."} confirmLabel="Sign out" busy={busy}
+        onCancel={() => setConfirmLogout(false)} onConfirm={() => void handleLogout()} />
     </header>
   );
 }

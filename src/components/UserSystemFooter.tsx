@@ -1,27 +1,15 @@
-import { BrandLogo } from "./BrandLogo";
+import { Link } from "react-router-dom";
 
-export function UserSystemFooter({ compact = false }: { compact?: boolean }) {
+export function UserSystemFooter() {
   return (
-    <footer className={`user-system-footer ${compact ? "user-system-footer-compact" : ""}`}>
-      <div className="user-system-footer-inner">
-        <div className="user-system-footer-primary">
-          <BrandLogo
-            title="ChemVault Main Account System"
-            subtitle="Identity Authority"
-            className="user-system-footer-brand"
-          />
-          <p>Unified authority for ChemVault accounts, access, mail, and audit.</p>
-        </div>
-      </div>
-      <div className="user-system-footer-base">
-        <span>user.chemvault.science</span>
-        <span>© {new Date().getFullYear()} ChemVault</span>
-        <nav aria-label="ChemVault legal links">
-          <a href="/terms">Terms</a>
-          <a href="/privacy">Privacy</a>
-          <a href="https://chemvault.science/security">Security / Abuse</a>
-        </nav>
-      </div>
+    <footer className="user-system-footer">
+      <span>© {new Date().getFullYear()} ChemVault</span>
+      <nav aria-label="Information">
+        <a href="https://chemvault.science/" data-cv-link="main">ChemVault</a>
+        <Link to="/terms">Terms</Link>
+        <Link to="/privacy">Privacy</Link>
+        <a href="https://docs.chemvault.science/manual/user-center/" data-cv-link="docs" data-cv-path="/manual/user-center/">User guide</a>
+      </nav>
     </footer>
   );
 }

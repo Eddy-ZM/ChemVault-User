@@ -6,7 +6,7 @@ import { useAuth } from "../lib/auth";
 import { passwordError } from "../lib/validators";
 import { ConfirmDialog } from "../components/Modal";
 import { useToast } from "../components/Toast";
-import { ButtonSpinner, StatusBadge } from "../components/UiPrimitives";
+import { ButtonSpinner, LoadingBlock, StatusBadge } from "../components/UiPrimitives";
 import { AppleSignInButton } from "../components/AppleSignInButton";
 import { OAuthSignInButton, type OAuthProvider } from "../components/OAuthSignInButton";
 
@@ -47,7 +47,7 @@ const accountProviders: Array<{
 
 export function SecuritySettings() {
   const { notify } = useToast();
-  const { logout, setUser } = useAuth();
+  const { user, logout, setUser } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [message, setMessage] = useState("");
@@ -60,27 +60,31 @@ export function SecuritySettings() {
   const [identities, setIdentities] = useState<ExternalIdentity[]>([]);
   const [unlinkingProvider, setUnlinkingProvider] = useState("");
 
-  useEffect(() => {
-    void loadExternalIdentities();
-  }, []);
+  const [loadingIdentities, setLoadingIdentities] = useState(true);
+  const [identityError, setIdentityError] = useState("");
+  const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
     const sso = searchParams.get("sso");
-    if (searchParams.get("apple") === "linked" || sso?.endsWith("_linked")) {
-      const provider = sso?.replace("_linked", "") || "apple";
-      const label = accountProviders.find((item) => item.key === provider)?.label || "External account";
-      setMessage(`${label} linked.`);
-      notify({ title: `${label} linked`, description: `You can now sign in to this account with ${label}.`, tone: "success" });
-      void loadExternalIdentities();
-    }
-  }, [notify, searchParams]);
+    const provider = searchParams.get("apple") === "linked" ? "apple" : sso?.endsWith("_linked") ? sso.slice(0, -7) : undefined;
+    void loadExternalIdentities(provider);
+  }, [searchParams]);
 
-  async function loadExternalIdentities() {
+  async function loadExternalIdentities(callbackProvider?: string) {
+    setLoadingIdentities(true);
+    setIdentityError("");
     try {
       const body = await apiRequest<{ identities: ExternalIdentity[] }>("/api/user/external-identities");
       setIdentities(body.identities);
+      // A callback parameter alone does not establish a linked identity.
+      const provider = accountProviders.find((item) => item.key === callbackProvider);
+      if (provider && body.identities.some((item) => item.provider === callbackProvider)) {
+        notify({ title: `${provider.label} linked`, tone: "success" });
+      }
     } catch {
-      setIdentities([]);
+      setIdentityError("We could not verify your linked accounts. Check your connection and retry.");
+    } finally {
+      setLoadingIdentities(false);
     }
   }
 
@@ -107,7 +111,8 @@ export function SecuritySettings() {
     event.preventDefault();
     setMessage("");
     setError("");
-    const form = new FormData(event.currentTarget);
+    const element = event.currentTarget;
+    const form = new FormData(element);
     const currentPassword = String(form.get("currentPassword") || "");
     const newPassword = String(form.get("newPassword") || "");
     const confirmPassword = String(form.get("confirmPassword") || "");
@@ -122,7 +127,8 @@ export function SecuritySettings() {
         method: "PATCH",
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      event.currentTarget.reset();
+      element.reset();
+      setShowPasswords(false);
       setMessage("Password updated.");
       notify({ title: "Password updated", tone: "success" });
     } catch (err) {
@@ -139,8 +145,13 @@ export function SecuritySettings() {
 
     try {
       setDeleting(true);
-      await apiRequest<{ ok: true }>("/api/user/account", { method: "DELETE" });
-      notify({ title: "Account deleted", tone: "warning" });
+      const result = await apiRequest<{ ok: boolean; pending: boolean }>("/api/user/account", { method: "DELETE" });
+      if (!result?.ok && !result?.pending) throw new Error("Unconfirmed deletion");
+      notify({
+        title: result.ok ? "Account deleted" : "Account deletion requested",
+        description: result.pending ? "Some services have not confirmed deletion. This browser is signed out." : undefined,
+        tone: "warning",
+      });
       setUser(null);
       navigate("/", { replace: true });
     } catch (err) {
@@ -153,9 +164,15 @@ export function SecuritySettings() {
     }
   }
 
-  async function handleLogoutAll() {
-    setMessage("Logout all devices is reserved for the multi-session device UI.");
-    notify({ title: "Coming soon", description: "Logout all devices is reserved for the multi-session device UI.", tone: "info" });
+  async function handleSessionLogout() {
+    setSigningOut(true);
+    try {
+      await logout();
+      navigate("/login", { replace: true });
+    } catch {
+      setSigningOut(false);
+      notify({ title: "Could not sign out", description: "Check your connection and try again.", tone: "error" });
+    }
   }
 
   const identityByProvider = new Map(identities.map((identity) => [identity.provider, identity]));
@@ -164,11 +181,13 @@ export function SecuritySettings() {
     <section className="page-section">
       <div className="section-heading">
         <div>
-          <p className="label">Security Settings</p>
-          <h1>Account protection</h1>
+          <h1>Security</h1>
+          <p className="mt-2 text-slate-600">Manage your password, current session and linked sign-in methods.</p>
         </div>
       </div>
-      <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
+      {message ? <div role="status" className="alert-success">{message}</div> : null}
+      {error ? <div role="alert" className="alert-error">{error}</div> : null}
+      <div className="grid items-start gap-5 xl:grid-cols-[1.1fr_0.9fr]">
         <form className="settings-panel" onSubmit={handlePassword}>
           <div className="flex items-center gap-3">
             <div className="icon-tile">
@@ -176,22 +195,21 @@ export function SecuritySettings() {
             </div>
             <h2 className="text-lg font-semibold text-slate-950">Change password</h2>
           </div>
-          {message ? <div className="alert-success">{message}</div> : null}
-          {error ? <div className="alert-error">{error}</div> : null}
           <label>
             Current password
             <input name="currentPassword" autoComplete="current-password" type={showPasswords ? "text" : "password"} required />
           </label>
           <label>
             New password
-            <input name="newPassword" autoComplete="new-password" minLength={8} type={showPasswords ? "text" : "password"} required />
+            <input name="newPassword" aria-describedby="password-help" autoComplete="new-password" minLength={8} type={showPasswords ? "text" : "password"} required />
+            <span id="password-help" className="inline-help">At least 8 characters</span>
           </label>
           <label>
             Confirm new password
             <input name="confirmPassword" autoComplete="new-password" minLength={8} type={showPasswords ? "text" : "password"} required />
           </label>
           <div className="flex flex-wrap gap-2">
-            <button className="secondary-button" type="button" onClick={() => setShowPasswords((value) => !value)}>
+            <button className="secondary-button" type="button" aria-pressed={showPasswords} onClick={() => setShowPasswords((value) => !value)}>
               {showPasswords ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               {showPasswords ? "Hide passwords" : "Show passwords"}
             </button>
@@ -206,19 +224,15 @@ export function SecuritySettings() {
             <div className="icon-tile">
               <Laptop className="h-5 w-5" />
             </div>
-            <h2 className="text-lg font-semibold text-slate-950">Current devices</h2>
+            <h2 className="text-lg font-semibold text-slate-950">Current session</h2>
           </div>
-          <div className="rounded-lg border border-slate-200 p-4">
-            <p className="font-semibold text-slate-950">This browser</p>
-            <p className="mt-1 text-sm text-slate-500">Device list UI is mocked until session device metadata is expanded.</p>
+          <div>
+            <p>Signed in on this browser as <strong>{user?.email}</strong>.</p>
+            <p className="mt-2 text-slate-600">Signing out here does not end sessions on your other devices.</p>
           </div>
-          <div className="flex flex-wrap gap-3">
-            <button className="secondary-button" type="button" onClick={handleLogoutAll}>
-              <LogOut className="h-4 w-4" />
-              Logout all devices
-            </button>
-            <button className="secondary-button" type="button" onClick={logout}>
-              Logout current session
+          <div>
+            <button className="secondary-button" type="button" onClick={() => void handleSessionLogout()} disabled={signingOut}>
+              {signingOut ? <ButtonSpinner label="Signing out…" /> : <><LogOut size={16} /> Sign out of this browser</>}
             </button>
           </div>
         </div>
@@ -237,7 +251,12 @@ export function SecuritySettings() {
           </div>
         </div>
         <div className="external-accounts-grid">
-          {accountProviders.map((provider) => {
+          {loadingIdentities ? <LoadingBlock label="Checking linked accounts…" /> : identityError ? (
+            <div className="grid gap-3">
+              <p className="alert-error" role="alert">{identityError}</p>
+              <button type="button" className="secondary-button w-fit" onClick={() => void loadExternalIdentities()}>Retry</button>
+            </div>
+          ) : accountProviders.map((provider) => {
             const identity = identityByProvider.get(provider.key);
             return (
               <div className="external-identity-card" key={provider.key}>
@@ -249,6 +268,7 @@ export function SecuritySettings() {
                   <p className="mt-1 text-sm text-slate-500">
                     {identity ? `Linked as ${identity.email}` : provider.description}
                   </p>
+                  {identity?.canUnlink === false && <p className="inline-help mt-2">Add another sign-in method before unlinking this account.</p>}
                 </div>
                 {identity ? (
                   <button
@@ -294,10 +314,12 @@ export function SecuritySettings() {
       <div className="danger-panel">
         <div>
           <h2>Delete account</h2>
-          <p>Deletes this account after keeping one deletion audit record. Linked sign-in providers can create a fresh account later.</p>
+          <p>Request permanent deletion of your account and linked service data. A deletion audit record is retained. This action cannot be undone.</p>
         </div>
         <div className="flex flex-col gap-3 sm:min-w-[280px]">
-          <input value={deleteText} onChange={(event) => setDeleteText(event.target.value)} placeholder='Type "DELETE"' />
+          <label>Type DELETE to confirm
+            <input value={deleteText} autoComplete="off" onChange={(event) => setDeleteText(event.target.value)} />
+          </label>
           <button className="danger-button justify-center" type="button" onClick={() => setConfirmDelete(true)} disabled={deleteText !== "DELETE"}>
             <Trash2 className="h-4 w-4" />
             Delete account
@@ -307,7 +329,7 @@ export function SecuritySettings() {
       <ConfirmDialog
         open={confirmDelete}
         title="Delete this ChemVault account?"
-        description="This keeps one deletion record, removes your account and linked sign-in methods, and signs out this browser."
+        description="This signs you out and starts permanent deletion. Your account is deleted after the required services confirm completion."
         confirmLabel="Delete account"
         tone="danger"
         busy={deleting}

@@ -1,130 +1,110 @@
-import { getUserById } from "../../../_shared/db";
-import { assertActorCanManageTarget, requireAdmin, toPublicMailAccount, writeAuditLog } from "../../../_shared/permissions";
-import { ApiError, handleApi, jsonResponse, readJson } from "../../../_shared/responses";
+import {
+  mailboxReadOnlyReason,
+  matchingMailTarget,
+  readMailPayload,
+  requireMailAdmin,
+  requireMailboxTarget,
+  validateMailInput,
+  writeMailbox,
+} from "../../../_shared/adminMail";
+import { parseMailboxFields } from "../../../_shared/adminMailValidation";
+import { toPublicMailAccount } from "../../../_shared/permissions";
+import { ApiError, handleApi, jsonResponse } from "../../../_shared/responses";
 import { randomId } from "../../../_shared/security";
-import type { Env, MailAccountRow, MailStatus } from "../../../_shared/types";
-import { normalizeEmail, validateEmail, validateMailStatus } from "../../../_shared/validators";
+import type { Env, MailAccountRow, SystemRole } from "../../../_shared/types";
 
-interface CreateMailPayload {
-  userId: string;
-  mailAddress: string;
-  displayName: string | null;
-  mailStatus: MailStatus;
-  mailboxQuotaMb: number;
-  aliases: string[];
-}
-
-function parseAliases(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((item): item is string => typeof item === "string")
-    .map((item) => normalizeEmail(item))
-    .filter((item) => validateEmail(item))
-    .slice(0, 20);
-}
-
-function parseCreatePayload(input: unknown): CreateMailPayload {
-  const payload = input as Record<string, unknown>;
-  const userId = typeof payload.userId === "string" ? payload.userId.trim() : "";
-  const mailAddress = typeof payload.mailAddress === "string" ? normalizeEmail(payload.mailAddress) : "";
-  const displayName = typeof payload.displayName === "string" ? payload.displayName.trim().slice(0, 160) || null : null;
-  const mailboxQuotaMb = Number(payload.mailboxQuotaMb ?? 1024);
-
-  if (!userId) throw new ApiError("VALIDATION_ERROR", "userId is required.", 400);
-  if (!validateEmail(mailAddress)) throw new ApiError("VALIDATION_ERROR", "A valid mailAddress is required.", 400);
-  if (!Number.isInteger(mailboxQuotaMb) || mailboxQuotaMb < 0) {
-    throw new ApiError("VALIDATION_ERROR", "mailboxQuotaMb must be a non-negative integer.", 400);
-  }
-
-  return {
-    userId,
-    mailAddress,
-    displayName,
-    mailStatus: validateMailStatus(payload.mailStatus || "active"),
-    mailboxQuotaMb,
-    aliases: parseAliases(payload.aliases),
-  };
+interface MailListRow extends MailAccountRow {
+  user_email: string;
+  user_name: string;
+  user_role: SystemRole;
+  user_status: string;
+  user_global_status: string;
+  user_updated_at: string;
+  mailbox_count: number;
 }
 
 export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
   handleApi(request, async () => {
-    await requireAdmin(env, request);
-    const url = new URL(request.url);
-    const search = (url.searchParams.get("q") || "").trim().toLowerCase();
-    const status = (url.searchParams.get("status") || "").trim();
-    const like = `%${search}%`;
+    const { user: actor, canEdit } = await requireMailAdmin(env, request, "view");
+    const params = new URL(request.url).searchParams;
+    const search = (params.get("q") || "").trim().toLowerCase();
+    const status = (params.get("status") || "").trim();
+    const userId = (params.get("userId") || "").trim();
+    const limit = Number(params.get("limit") ?? 200);
+    const offset = Number(params.get("offset") ?? 0);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200 || !Number.isSafeInteger(offset) || offset < 0) {
+      throw new ApiError("VALIDATION_ERROR", "Choose 1–200 mailboxes and a non-negative offset.");
+    }
 
-    const rows = await env.DB.prepare(
-      `SELECT mail_accounts.*,
-        users.email AS user_email,
-        users.name AS user_name
-       FROM mail_accounts
-       LEFT JOIN users ON users.id = mail_accounts.user_id
-       WHERE mail_status != 'deleted'
-        AND (? = '' OR lower(mail_address) LIKE ? OR lower(COALESCE(users.email, '')) LIKE ? OR lower(COALESCE(users.name, '')) LIKE ?)
-        AND (? = '' OR mail_status = ?)
-       ORDER BY mail_accounts.created_at DESC
-       LIMIT 200`,
-    )
-      .bind(search, like, like, like, status, status)
-      .all<MailAccountRow & { user_email: string | null; user_name: string | null }>();
+    const userScope = "u.status != 'deleted' AND COALESCE(u.global_status, u.status) != 'deleted'";
+    const userColumns = `u.email AS user_email, u.name AS user_name,
+      COALESCE(u.system_role, 'user') AS user_role, u.status AS user_status,
+      COALESCE(u.global_status, u.status) AS user_global_status, u.updated_at AS user_updated_at,
+      (SELECT COUNT(*) FROM mail_accounts related
+        WHERE related.user_id = u.id AND related.mail_status != 'deleted') AS mailbox_count`;
+    const scope = `FROM mail_accounts m JOIN users u ON u.id = m.user_id
+      WHERE m.mail_status != 'deleted' AND ${userScope}
+        AND (? = '' OR instr(lower(m.mail_address), ?) OR instr(lower(u.email), ?) OR instr(lower(u.name), ?)
+          OR instr(lower(COALESCE(m.mail_display_name, '')), ?) OR instr(lower(COALESCE(m.aliases, '')), ?))
+        AND (? = '' OR m.mail_status = ?) AND (? = '' OR m.user_id = ?)`;
+    const values = [search, search, search, search, search, search, status, status, userId, userId];
+    // Filtering a single mailbox must not hide its other links in the count.
+    const [rows, total, main] = await env.DB.batch<MailListRow & { total: number }>([
+      env.DB.prepare(`SELECT m.*, ${userColumns}
+        ${scope} ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`).bind(...values, limit, offset),
+      env.DB.prepare(`SELECT COUNT(*) AS total ${scope}`).bind(...values),
+      ...(userId ? [env.DB.prepare(`SELECT u.id AS user_id, ${userColumns}
+        FROM users u WHERE u.id = ? AND ${userScope}`).bind(userId)] : []),
+    ]);
+    const target = main?.results[0];
 
     return jsonResponse(request, {
-      accounts: (rows.results || []).map((row) => ({
+      accounts: rows.results.map((row) => ({
         ...toPublicMailAccount(row),
-        user: row.user_email ? { email: row.user_email, name: row.user_name } : null,
+        user: { email: row.user_email, name: row.user_name },
+        userUpdatedAt: row.user_updated_at,
+        mailboxCount: row.mailbox_count,
+        readOnlyReason: mailboxReadOnlyReason(actor.system_role, row.user_role, row.user_status, row.user_global_status),
       })),
-    });
+      mainAccount: target ? {
+        id: target.user_id, email: target.user_email, updatedAt: target.user_updated_at, mailCount: target.mailbox_count,
+        readOnlyReason: mailboxReadOnlyReason(actor.system_role, target.user_role, target.user_status, target.user_global_status),
+      } : null,
+      total: total.results[0].total,
+      limit,
+      offset,
+      canEdit,
+    }, { headers: { "Cache-Control": "no-store" } });
   });
 
 export const onRequestPost: PagesFunction<Env> = async ({ env, request }) =>
   handleApi(request, async () => {
-    const { user: actor } = await requireAdmin(env, request);
-    const payload = parseCreatePayload(await readJson(request));
-    const target = await getUserById(env.DB, payload.userId);
-    if (!target) throw new ApiError("VALIDATION_ERROR", "User not found.", 404);
-    assertActorCanManageTarget({ actor, target, action: "mail" });
-
+    const { user: actor } = await requireMailAdmin(env, request, "edit");
+    const payload = await readMailPayload(request);
+    const fields = validateMailInput(() => parseMailboxFields(payload));
+    if (typeof payload.userId !== "string" || !payload.userId.trim()) {
+      throw new ApiError("VALIDATION_ERROR", "Select a main account.");
+    }
+    const count = payload.expectedMailboxCount;
+    if (count !== undefined && (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)) {
+      throw new ApiError("VALIDATION_ERROR", "Invalid mailbox count.");
+    }
+    const target = await requireMailboxTarget(env.DB, actor, payload.userId, payload);
     const id = randomId("mail");
     const now = new Date().toISOString();
-    try {
-      await env.DB.prepare(
-        `INSERT INTO mail_accounts (
-          id, user_id, mail_address, mail_display_name, mail_role, mail_status,
-          can_send, can_receive, can_login_mail, mailbox_quota_mb, aliases, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-        .bind(
-          id,
-          target.id,
-          payload.mailAddress,
-          payload.displayName,
-          "mailbox_user",
-          payload.mailStatus,
-          1,
-          1,
-          1,
-          payload.mailboxQuotaMb,
-          JSON.stringify(payload.aliases),
-          now,
-          now,
-        )
-        .run();
-    } catch {
-      throw new ApiError("VALIDATION_ERROR", "Mail address already exists.", 409);
-    }
-
-    await writeAuditLog({
-      env,
-      request,
-      actorUserId: actor.id,
-      targetUserId: target.id,
-      action: "mail_account.create",
-      resourceType: "mail_account",
-      resourceId: id,
-      details: { mailAddress: payload.mailAddress, mailRuntimeAuthority: "mail_role" },
+    const guard = matchingMailTarget(target, actor);
+    const statement = env.DB.prepare(`INSERT INTO mail_accounts (
+        id, user_id, mail_address, mail_display_name, mail_role, mail_status,
+        can_send, can_receive, can_login_mail, mailbox_quota_mb, aliases, created_at, updated_at
+      ) SELECT ?, ?, ?, ?, 'mailbox_user', ?, 1, 1, 1, ?, ?, ?, ?
+        WHERE ${guard.sql}
+          AND (? IS NULL OR (SELECT COUNT(*) FROM mail_accounts WHERE user_id = ? AND mail_status != 'deleted') = ?)
+      RETURNING *`)
+      .bind(id, target.id, fields.mailAddress, fields.displayName, fields.mailStatus, fields.mailboxQuotaMb,
+        JSON.stringify(fields.aliases), now, now, ...guard.values, count ?? null, target.id, count ?? null);
+    const account = await writeMailbox({
+      db: env.DB, statement, request, actor, target, action: "create", id,
+      details: { mailRuntimeAuthority: "mail_role", mailStatus: fields.mailStatus, mailboxQuotaMb: fields.mailboxQuotaMb },
     });
-
-    const row = await env.DB.prepare(`SELECT * FROM mail_accounts WHERE id = ?`).bind(id).first<MailAccountRow>();
-    return jsonResponse(request, { account: row ? toPublicMailAccount(row) : null }, { status: 201 });
+    return jsonResponse(request, { account }, { status: 201 });
   });

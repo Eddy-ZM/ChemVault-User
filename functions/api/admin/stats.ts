@@ -1,90 +1,66 @@
+import { adminAuditSelect, canViewAudit, roleEventWhere, safeAuditDetails, serializeAdminAudit, type AdminAuditRow } from "../../_shared/adminAudit";
 import { requireAdmin } from "../../_shared/permissions";
 import { handleApi, jsonResponse } from "../../_shared/responses";
 import type { Env } from "../../_shared/types";
 
+interface Counts {
+  totalUsers: number;
+  activeUsers: number;
+  pendingDeletionUsers: number;
+  proUsers: number;
+  adminUsers: number;
+  superAdminUsers: number;
+  ownerUsers: number;
+  totalMailAccounts: number;
+  usersWithMailAccounts: number;
+  usersWithoutMailAccounts: number;
+  storageUsageMb: number;
+  enabledServicesCount: number;
+}
+
 export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
   handleApi(request, async () => {
-    await requireAdmin(env, request);
-    const stats = await env.DB.prepare(
-      `SELECT
-        COUNT(*) AS total_users,
-        SUM(CASE WHEN status = 'active' AND COALESCE(global_status, status, 'active') = 'active' THEN 1 ELSE 0 END) AS active_users,
-        SUM(CASE WHEN role = 'pro' THEN 1 ELSE 0 END) AS pro_users,
-        SUM(CASE WHEN COALESCE(system_role, 'user') = 'admin' THEN 1 ELSE 0 END) AS admin_users,
-        SUM(CASE WHEN COALESCE(system_role, 'user') = 'super_admin' THEN 1 ELSE 0 END) AS super_admin_users,
-        SUM(CASE WHEN COALESCE(system_role, 'user') = 'owner' THEN 1 ELSE 0 END) AS owner_users
-       FROM users
-       WHERE status != 'deleted'`,
-    ).first<{
-      total_users: number;
-      active_users: number;
-      pro_users: number;
-      admin_users: number;
-      super_admin_users: number;
-      owner_users: number;
-    }>();
-
-    const storage = await env.DB.prepare(
-      `SELECT COALESCE(SUM(amount), 0) AS storage_usage_mb
-       FROM usage_logs
-       WHERE service = 'files' AND action = 'storage_mb'`,
-    ).first<{ storage_usage_mb: number }>();
-
-    const mailAccounts = await env.DB.prepare(
-      `SELECT COUNT(*) AS users_with_mail_accounts FROM mail_accounts WHERE mail_status != 'deleted'`,
-    ).first<{ users_with_mail_accounts: number }>();
-
-    const enabledServices = await env.DB.prepare(
-      `SELECT COUNT(*) AS enabled_services_count FROM service_access WHERE status = 'active'`,
-    ).first<{ enabled_services_count: number }>();
-
-    const auditRows = await env.DB.prepare(
-      `SELECT id, actor_user_id, target_user_id, action, resource_type, resource_id, details, created_at
-       FROM audit_logs
-       ORDER BY created_at DESC
-       LIMIT 10`,
-    ).all<{
-      id: string;
-      actor_user_id: string | null;
-      target_user_id: string | null;
-      action: string;
-      resource_type: string | null;
-      resource_id: string | null;
-      details: string | null;
-      created_at: string;
-    }>();
-
-    const syncStatus = await env.DB.prepare(
-      `SELECT created_at, details
-       FROM admin_sync_logs
-       WHERE source LIKE 'mail_system%'
-       ORDER BY created_at DESC
-       LIMIT 1`,
-    ).first<{ created_at: string; details: string | null }>();
-
+    const { user } = await requireAdmin(env, request);
+    const showAudit = await canViewAudit(env.DB, user);
+    const from = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+    const [counts, events, sync, roles] = await Promise.all([
+      env.DB.prepare(`WITH accounts AS (
+          SELECT id, role, system_role, status, COALESCE(global_status, status) AS global_status
+          FROM users WHERE status != 'deleted' AND COALESCE(global_status, status) != 'deleted'
+        ), mail AS (
+          SELECT m.user_id, COUNT(*) AS n FROM mail_accounts m
+          JOIN accounts ON accounts.id = m.user_id
+          WHERE m.mail_status != 'deleted' GROUP BY m.user_id
+        )
+        SELECT COUNT(*) AS totalUsers,
+          COUNT(CASE WHEN status = 'active' AND global_status = 'active' THEN 1 END) AS activeUsers,
+          COUNT(CASE WHEN 'deletion_pending' IN (status, global_status) THEN 1 END) AS pendingDeletionUsers,
+          COUNT(CASE WHEN role = 'pro' THEN 1 END) AS proUsers,
+          COUNT(CASE WHEN system_role = 'admin' THEN 1 END) AS adminUsers,
+          COUNT(CASE WHEN system_role = 'super_admin' THEN 1 END) AS superAdminUsers,
+          COUNT(CASE WHEN system_role = 'owner' THEN 1 END) AS ownerUsers,
+          COALESCE(SUM(mail.n), 0) AS totalMailAccounts,
+          COUNT(mail.user_id) AS usersWithMailAccounts,
+          COUNT(*) - COUNT(mail.user_id) AS usersWithoutMailAccounts,
+          (SELECT COALESCE(SUM(amount), 0) FROM usage_logs WHERE service = 'files' AND action = 'storage_mb') AS storageUsageMb,
+          (SELECT COUNT(*) FROM service_access s JOIN accounts u ON s.user_id = u.id WHERE s.status = 'active') AS enabledServicesCount
+        FROM accounts LEFT JOIN mail ON mail.user_id = accounts.id`).first<Counts>(),
+      showAudit ? env.DB.prepare(`${adminAuditSelect} ORDER BY a.created_at DESC, a.id DESC LIMIT 10`).all<AdminAuditRow>() : null,
+      env.DB.prepare(`SELECT created_at, source, details FROM admin_sync_logs WHERE source GLOB 'mail_system*'
+                      ORDER BY created_at DESC, rowid DESC LIMIT 1`).first<{ created_at: string; source: string; details: string | null }>(),
+      showAudit ? env.DB.prepare(`SELECT COUNT(*) AS total FROM audit_logs a WHERE a.created_at >= ? AND ${roleEventWhere}`)
+        .bind(from).first<number>("total") : null,
+    ]);
+    if (!counts) throw new Error("Account totals unavailable");
     return jsonResponse(request, {
       stats: {
-        totalUsers: Number(stats?.total_users || 0),
-        activeUsers: Number(stats?.active_users || 0),
-        proUsers: Number(stats?.pro_users || 0),
-        adminUsers: Number(stats?.admin_users || 0),
-        superAdminUsers: Number(stats?.super_admin_users || 0),
-        ownerUsers: Number(stats?.owner_users || 0),
-        usersWithMailAccounts: Number(mailAccounts?.users_with_mail_accounts || 0),
-        enabledServicesCount: Number(enabledServices?.enabled_services_count || 0),
-        storageUsageMb: Number(storage?.storage_usage_mb || 0),
-        recentAuditLogs: (auditRows.results || []).map((row) => ({
-          id: row.id,
-          actorUserId: row.actor_user_id,
-          targetUserId: row.target_user_id,
-          action: row.action,
-          resourceType: row.resource_type,
-          resourceId: row.resource_id,
-          details: row.details ? JSON.parse(row.details) : null,
-          createdAt: row.created_at,
-        })),
-        mailAdminSyncStatus: syncStatus
-          ? { lastSyncedAt: syncStatus.created_at, details: syncStatus.details ? JSON.parse(syncStatus.details) : null }
+        ...counts,
+        canViewAudit: showAudit,
+        roleEvents: roles,
+        roleEventsFrom: from,
+        recentAuditLogs: (events?.results ?? []).map(serializeAdminAudit),
+        mailAdminSyncStatus: sync
+          ? { lastSyncedAt: sync.created_at, source: sync.source, details: safeAuditDetails(sync.details) }
           : null,
       },
     });

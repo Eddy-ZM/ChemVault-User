@@ -20,17 +20,9 @@ export function StatusBadge({ value }: { value: StatusValue }) {
 
 export function LoadingBlock({ label = "Loading..." }: { label?: string }) {
   return (
-    <div className="loading-block">
-      <div className="loading-orbit" aria-hidden="true">
-        <span />
-        <Loader2 className="h-5 w-5 animate-spin text-cyan-700" />
-      </div>
+    <div className="loading-block" role="status">
+      <Loader2 className="h-5 w-5 animate-spin text-vault-blue" aria-hidden="true" />
       <p>{label}</p>
-      <div className="loading-skeleton" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </div>
     </div>
   );
 }
@@ -56,7 +48,7 @@ export function EmptyState({
   return (
     <div className="empty-state">
       <Inbox className="h-8 w-8 text-cyan-700" />
-      <h1>{title}</h1>
+      <h2>{title}</h2>
       <p>{description}</p>
       {action ? <div className="mt-2">{action}</div> : null}
     </div>
@@ -68,22 +60,26 @@ export function SaveBar({
   saving,
   onReset,
   onSave,
+  saveLabel = "Save changes",
+  disabled = false,
 }: {
   dirtyCount: number;
   saving?: boolean;
   onReset: () => void;
   onSave: () => void;
+  saveLabel?: string;
+  disabled?: boolean;
 }) {
   if (!dirtyCount) return null;
 
   return (
     <div className="save-bar">
-      <span>{dirtyCount} unsaved change{dirtyCount === 1 ? "" : "s"}</span>
+      <span role="status">{dirtyCount} unsaved change{dirtyCount === 1 ? "" : "s"}</span>
       <button className="secondary-button h-9" type="button" onClick={onReset} disabled={saving}>
         Reset
       </button>
-      <button className="primary-button h-9" type="button" onClick={onSave} disabled={saving}>
-        {saving ? <ButtonSpinner label="Saving..." /> : "Save changes"}
+      <button className="primary-button h-9" type="button" onClick={onSave} disabled={saving || disabled}>
+        {saving ? <ButtonSpinner label="Saving..." /> : saveLabel}
       </button>
     </div>
   );

@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { getPermissionDependency, getPermissionDisplay } from "../src/lib/permissionDisplay";
 
 describe("permission display", () => {
+  it("shows the administrator's custom name and handles keys that are JS object properties", () => {
+    const rule = { id: "1", key: "custom:sample:read", name: "Read sample reports", description: null, category: "constructor", createdAt: "" };
+    expect(getPermissionDisplay(rule)).toMatchObject({ title: rule.name, categoryLabel: "Constructor" });
+    expect(getPermissionDependency(rule)).toBeNull();
+    expect(getPermissionDependency({ ...rule, key: "page:constructor:view" })).toBeNull();
+    expect(getPermissionDisplay({ ...rule, key: "file:constructor" }).title).toBe("Constructor Files");
+  });
+
   it("keeps UoM service entry separate from full feature access", () => {
     const entryPermission = {
       id: "perm_uom_mail_entry",
