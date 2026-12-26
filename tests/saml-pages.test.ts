@@ -108,7 +108,9 @@ beforeAll(async () => {
   };
   options = (overrides = {}) => convertV4MiniflareOptions({
     cf: false, host: "127.0.0.1", port: 0,
-    modules: true, scriptPath: join(folder, "index.js"), compatibilityDate: date, compatibilityFlags: ["nodejs_compat"],
+    // Resolve the temporary bundle relative to its own directory on Linux and Windows.
+    modules: true, modulesRoot: folder, scriptPath: join(folder, "index.js"),
+    compatibilityDate: date, compatibilityFlags: ["nodejs_compat"],
     bindings: { ...bindings, ...overrides }, d1Databases: ["DB"], outboundService: () => { throw new Error("Unexpected external request"); },
   });
   mf = new Miniflare(options());
