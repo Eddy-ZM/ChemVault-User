@@ -42,7 +42,8 @@ describe("QTM handoff", () => {
   const start = "https://user.chemvault.science/api/auth/handoff/start?returnTo=";
   const verify = "https://user.chemvault.science/api/auth/handoff/verify?";
   const env = { JWT_SECRET: "test-secret", DB: createHandoffDb(null) } as unknown as Env;
-  const callVerify = (token: string, query = "audience=chemvault-qtm", context = env) =>
+  const qtmQuery = new URLSearchParams({ audience: qtmAudience }).toString();
+  const callVerify = (token: string, query = qtmQuery, context = env) =>
     verifyHandoff(createEventContext(context, new Request(verify + query, {
       headers: { authorization: "Bearer " + token },
     })));
@@ -97,26 +98,26 @@ describe("QTM handoff", () => {
     expect((await callVerify(token)).status).toBe(403);
     const mock = vi.spyOn(qtmIdentity, "isQtmOwner").mockReturnValue(true);
     try {
-    const verified = await callVerify(token);
-    expect(verified.status).toBe(200);
-    expect(verified.headers.get("cache-control")).toBe("no-store");
-    const reply = await verified.json() as { access: { proof: string } };
-    expect(reply).toEqual({
-      user: { id: user.id },
-      handoff: { audience: "chemvault-qtm", state, expiresAt: payload.exp },
-      access: { allowed: true, proof: expect.any(String) },
-    });
-    const status = (proof: string, context = env) => statusQtm(createEventContext(context,
-      new Request("https://user.chemvault.science/api/auth/handoff/qtm-status", {
-        headers: { Authorization: "Bearer " + proof },
-      })));
-    expect((await status(reply.access.proof)).status).toBe(200);
-    const denied = { ...env, DB: createHandoffDb("deny", user, "service:qtm:access") };
-    expect((await status(reply.access.proof, denied)).status).toBe(403);
-    expect((await status(token)).status).toBe(401);
-    expect((await callVerify(reply.access.proof)).status).toBe(401);
-    expect((await status(reply.access.proof + "_")).status).toBe(401);
-    expect((await callVerify(token, undefined, denied)).status).toBe(403);
+      const verified = await callVerify(token);
+      expect(verified.status).toBe(200);
+      expect(verified.headers.get("cache-control")).toBe("no-store");
+      const reply = await verified.json() as { access: { proof: string } };
+      expect(reply).toEqual({
+        user: { id: user.id },
+        handoff: { audience: "chemvault-qtm", state, expiresAt: payload.exp },
+        access: { allowed: true, proof: expect.any(String) },
+      });
+      const status = (proof: string, context = env) => statusQtm(createEventContext(context,
+        new Request("https://user.chemvault.science/api/auth/handoff/qtm-status", {
+          headers: { Authorization: "Bearer " + proof },
+        })));
+      expect((await status(reply.access.proof)).status).toBe(200);
+      const denied = { ...env, DB: createHandoffDb("deny", user, "service:qtm:access") };
+      expect((await status(reply.access.proof, denied)).status).toBe(403);
+      expect((await status(token)).status).toBe(401);
+      expect((await callVerify(reply.access.proof)).status).toBe(401);
+      expect((await status(reply.access.proof + "_")).status).toBe(401);
+      expect((await callVerify(token, undefined, denied)).status).toBe(403);
     } finally {
       mock.mockRestore();
     }
@@ -126,7 +127,7 @@ describe("QTM handoff", () => {
     await expect(createUserSystemHandoffToken(env, user, qtmAudience)).rejects.toThrow();
     const token = await createUserSystemHandoffToken(env, user, qtmAudience, state, "test-session");
     for (const suffix of ["&permission=", "&permission=admin", "&state=x", "&audience=chemvault-lab"]) {
-      expect((await callVerify(token, "audience=chemvault-qtm" + suffix)).status).toBe(400);
+      expect((await callVerify(token, qtmQuery + suffix)).status).toBe(400);
     }
     expect((await callVerify(token, "")).status).toBe(401);
     expect((await callVerify(await createUserSystemHandoffToken(env, user))).status).toBe(401);
