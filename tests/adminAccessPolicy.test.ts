@@ -13,6 +13,24 @@ const settings: AccessPathData = {
 };
 
 describe("admin saved and draft access decisions", () => {
+  it.each(["user", "owner"])("rejects retired web grants for %s without changing Lab or generic app grants", systemRole => {
+    const services = ["chemvault_app", "chemvault_extract", "chemvault_lab", "app", "apple"];
+    const data = {
+      ...settings, systemRole,
+      serviceAccess: services.map(serviceKey => ({ serviceKey, status: "active" })),
+      pageAccess: [{ pageKey: "extract", status: "active" }],
+      permissions: [...services.map(key => "service:" + key + ":access"), "page:extract:view"]
+        .map(key => ({ key, effect: "allow" as const })),
+    };
+    for (const service of services) {
+      const active = !["chemvault_app", "chemvault_extract"].includes(service);
+      expect(evaluateAccessPath(data, { service }).allowed).toBe(active);
+      expect(evaluateAccessPath(data, { permission: "service:" + service + ":access" }).allowed).toBe(active);
+    }
+    expect(evaluateAccessPath(data, { page: "extract" }).allowed).toBe(false);
+    expect(evaluateAccessPath(data, { permission: "page:extract:view" }).allowed).toBe(false);
+  });
+
   it("keeps service, page and operation decisions visible when another gate blocks them", () => {
     const data = { ...settings, serviceAccess: [{ serviceKey: "chemvault_user", status: "suspended" }] };
     const result = evaluateAccessPath(data, { page: "dashboard", permission: "page:dashboard:view" });

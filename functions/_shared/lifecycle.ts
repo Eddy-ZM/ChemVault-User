@@ -2,7 +2,8 @@ import { ApiError } from "./responses";
 import type { Env, UserRow } from "./types";
 
 export type LifecycleAction = "export" | "delete";
-export type LifecycleServiceName = "billing" | "files" | "lab" | "notifications" | "mail" | "extract";
+const allServices = ["billing", "files", "lab", "notifications", "mail"] as const;
+export type LifecycleServiceName = typeof allServices[number];
 
 export interface LifecycleServiceConfig {
   name: LifecycleServiceName;
@@ -24,8 +25,6 @@ export interface LifecycleRun {
   results: LifecycleServiceResult[];
 }
 
-const allServices: LifecycleServiceName[] = ["billing", "files", "lab", "notifications", "mail", "extract"];
-
 export function getLifecycleServiceConfigs(env: Env): LifecycleServiceConfig[] {
   const configured: Record<LifecycleServiceName, string | undefined> = {
     billing: env.BILLING_LIFECYCLE_URL,
@@ -33,7 +32,6 @@ export function getLifecycleServiceConfigs(env: Env): LifecycleServiceConfig[] {
     lab: env.LAB_LIFECYCLE_URL,
     notifications: env.NOTIFICATIONS_LIFECYCLE_URL,
     mail: env.MAIL_LIFECYCLE_URL,
-    extract: env.EXTRACT_LIFECYCLE_URL,
   };
   const requested = (env.LIFECYCLE_REQUIRED_SERVICES || allServices.join(","))
     .split(",")

@@ -10,9 +10,9 @@ const serviceCatalog = [
     description: "Search research-ready chemistry records and indexed project knowledge.",
   },
   {
-    service: "extract",
-    name: "ChemVault Extract",
-    description: "Extract structured chemical data from papers, tables, and lab files.",
+    service: "lab",
+    name: "ChemVault Lab",
+    description: "Analyze laboratory files and review structured results.",
   },
   {
     service: "files",
@@ -42,6 +42,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
     ]);
 
     const statusByService = new Map((rows.results || []).map((row) => [row.service, row]));
+    // Older accounts stored the Lab card's status under its previous key.
+    const legacyLab = statusByService.get("extract");
+    if (legacyLab && !statusByService.has("lab")) statusByService.set("lab", legacyLab);
     const services = serviceCatalog.map((entry) => ({
       ...entry,
       status: statusByService.get(entry.service)?.status || (entry.service === "molecule" ? "coming_soon" : "active"),

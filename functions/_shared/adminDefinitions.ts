@@ -1,4 +1,4 @@
-import { qtmPermission } from "./accessPolicy";
+import { isRetiredPermissionKey, qtmPermission } from "./accessPolicy";
 import { adminWriteGuard } from "./adminWriteGuard";
 import { evaluatePermission, hasAdminRole, loadAccessSnapshot } from "./permissions";
 import { ApiError } from "./responses";
@@ -22,6 +22,7 @@ export async function writeDefinition(
 ) {
   if (!await canEditDefinitions(db, actor)) throw new ApiError("FORBIDDEN", "Permission editing access is required.", 403);
   if (row.key === qtmPermission) throw new ApiError("FORBIDDEN", "QTM Workspace is managed separately.", 403);
+  if (isRetiredPermissionKey(row.key)) throw new ApiError("VALIDATION_ERROR", "This permission has been retired.", 400);
   const guard = adminWriteGuard(actor, ["admin:permissions:edit"]);
   const statement = previous
     ? db.prepare(`UPDATE permissions SET name = ?, description = ?, category = ?

@@ -10,8 +10,8 @@ const services: Record<string, { title: string; description: string; site?: stri
     title: "Knowledge library", description: "Browse chemistry topics and look up molecules.",
     site: "main", href: "https://chemvault.science/knowledge", path: "/knowledge",
   },
-  extract: {
-    title: "Lab (formerly Extract)", description: "Extraction tools have moved to Lab. Access is checked when you open it.",
+  lab: {
+    title: "Lab", description: "Analyze laboratory files and review structured results. Access is checked when you open Lab.",
     site: "lab", href: "https://lab.chemvault.science/",
   },
   files: {

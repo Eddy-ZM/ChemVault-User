@@ -23,7 +23,7 @@ const userId = randomId("user");
 const passwordHash = await hashPassword(password);
 const services = [
   ["search", "active"],
-  ["extract", "active"],
+  ["lab", "active"],
   ["files", "active"],
   ["molecule", "coming_soon"],
   ["notif", "not_connected"],

@@ -11,7 +11,7 @@ const baseCommands = [
   { label: "Profile settings", path: "/settings/profile", icon: UserRound, keywords: "name avatar institution bio" },
   { label: "Security settings", path: "/settings/security", icon: LockKeyhole, keywords: "password devices delete account" },
   { label: "Plan and usage", path: "/settings/plan", icon: CreditCard, keywords: "limits storage credits" },
-  { label: "Connected services", path: "/services", icon: Network, keywords: "access product extract files molecule notif" },
+  { label: "Connected services", path: "/services", icon: Network, keywords: "access product lab files molecule notif" },
 ];
 
 const adminCommands = [

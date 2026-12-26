@@ -37,6 +37,20 @@ export function isMailRoleManagedPermissionKey(permissionKey: string): boolean {
   return permissionKey === "service:chemvault_mail:access" || permissionKey.startsWith("mail:");
 }
 
+// Old grants can remain in shared account databases after a service closes.
+// Match only the former web products, never generic application or Lab keys.
+export function isRetiredServiceKey(key: string): boolean {
+  return key === "chemvault_app" || key === "chemvault_extract";
+}
+
+export function isRetiredPermissionKey(key: string): boolean {
+  return key === "service:chemvault_app:access" || key === "service:chemvault_extract:access" || key === "page:extract:view";
+}
+
+export function isRetiredPageKey(key: string): boolean {
+  return key === "extract";
+}
+
 export const pageServiceMap: Record<string, string> = {
   admin: "chemvault_admin",
   admin_audit: "chemvault_admin",
@@ -49,7 +63,6 @@ export const pageServiceMap: Record<string, string> = {
   main_admin_leads: "chemvault_main_admin",
   dashboard: "chemvault_user",
   docs: "chemvault_docs",
-  extract: "chemvault_extract",
   file: "chemvault_file",
   model: "chemvault_model",
   molecule: "chemvault_molecule",
@@ -89,7 +102,7 @@ function privilegedDecision(systemRole: string): AccessDecision | null {
 
 export function decidePermission(rules: AccessRules, key: string): AccessDecision {
   if (!rules.active) return { allowed: false, reason: "user_inactive" };
-  if (isMailRoleManagedPermissionKey(key)) return { allowed: false, reason: "missing_permission" };
+  if (isMailRoleManagedPermissionKey(key) || isRetiredPermissionKey(key)) return { allowed: false, reason: "missing_permission" };
 
   // Check QTM before any privileged role shortcuts. Ordinary allow rows and
   // legacy service switches cannot grant access to a personal workspace.
@@ -133,7 +146,7 @@ export function decidePermission(rules: AccessRules, key: string): AccessDecisio
 
 export function decideService(rules: AccessRules, key: string): AccessDecision {
   if (!rules.active) return { allowed: false, reason: "user_inactive" };
-  if (isMailRoleManagedServiceKey(key)) return { allowed: false, reason: "missing_permission" };
+  if (isMailRoleManagedServiceKey(key) || isRetiredServiceKey(key)) return { allowed: false, reason: "missing_permission" };
   if (key === "qtm") return decidePermission(rules, qtmPermission);
   if (key === representativeService) return decidePermission(rules, representativeEntry);
   const privileged = privilegedDecision(rules.systemRole);
@@ -147,6 +160,7 @@ export function decideService(rules: AccessRules, key: string): AccessDecision {
 
 export function decidePage(rules: AccessRules, key: string): AccessDecision {
   if (!rules.active) return { allowed: false, reason: "user_inactive" };
+  if (isRetiredPageKey(key)) return { allowed: false, reason: "page_disabled" };
   const privileged = privilegedDecision(rules.systemRole);
   if (privileged) return privileged;
   const direct = rules.pages.find((grant) => grant.key === key);

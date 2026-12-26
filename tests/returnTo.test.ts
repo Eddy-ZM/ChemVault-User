@@ -34,9 +34,6 @@ describe("account usage", () => {
 describe("returnTo validation", () => {
   it("allows internal paths and ChemVault production HTTPS URLs", () => {
     expect(getSafeReturnTo("/dashboard")).toBe("/dashboard");
-    expect(getSafeReturnTo("https://app.chemvault.science/documents")).toBe(
-      "https://app.chemvault.science/documents",
-    );
     expect(sanitizeReturnTo("https://file.chemvault.science/?project=spectra")).toBe(
       "https://file.chemvault.science/?project=spectra",
     );
@@ -70,7 +67,7 @@ describe("returnTo validation", () => {
 
   it("rejects protocol-relative, non-HTTPS production, and external URLs", () => {
     expect(getSafeReturnTo("//evil.example/dashboard")).toBe("/dashboard");
-    expect(getSafeReturnTo("http://app.chemvault.science/dashboard")).toBe("/dashboard");
+    expect(getSafeReturnTo("http://lab.chemvault.science/dashboard")).toBe("/dashboard");
     expect(getSafeReturnTo("https://evil.example/dashboard")).toBe("/dashboard");
     expect(sanitizeReturnTo("https://evil.example/dashboard")).toBe("/dashboard");
   });
@@ -147,6 +144,9 @@ describe("sign-in context", () => {
   });
 
   it.each([
+    "https://app.chemvault.science/documents",
+    "https://chemvault-app.pages.dev/",
+    "https://preview.chemvault-app.pages.dev/auth/callback",
     "https://notify.chemvault.science/api/auth/me",
     "https://notify.chemvault.science/conversations/123",
     "https://notify.chemvault.science/updates?filter=test",

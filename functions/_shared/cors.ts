@@ -1,6 +1,5 @@
 const allowedOrigins = new Set([
   "https://user.chemvault.science",
-  "https://app.chemvault.science",
   "https://file.chemvault.science",
   "https://docs.chemvault.science",
   "https://model.chemvault.science",

@@ -28,7 +28,7 @@ const agreements: Record<AgreementKind, AgreementDocument> = {
     intro: [
       "Draft only. This account-system terms text is not legal advice and must be reviewed by qualified counsel before commercial launch, enterprise contracting, regulated data processing, or public legal reliance.",
       "These draft Terms of Service describe the operational rules ChemVault intends to apply to individuals or entities that create, access, administer, or use a ChemVault account, ChemVault User Center, ChemVault Mail sign-in, Apple Account sign-in, or any connected ChemVault service that relies on the ChemVault main account system.",
-      "ChemVault User Center at user.chemvault.science is the identity authority, permission center, mail-account control plane, and administrative console for the ChemVault ecosystem. These Terms apply to the main account system and to connected services, including ChemVault Search, Extract, Files, Docs, Model, Molecule, Notif, Mail, API surfaces, and administrator workflows.",
+      "ChemVault User Center at user.chemvault.science is the identity authority, permission center, mail-account control plane, and administrative console for the ChemVault ecosystem. These Terms apply to the main account system and to connected services, including ChemVault Search, Lab, Files, Docs, Model, Molecule, Notif, Mail, API surfaces, and administrator workflows.",
       "If you use ChemVault on behalf of a laboratory, university, research group, company, institution, team, or other organization, you represent that you are authorized to accept these Terms for that organization and that your use complies with the organization's internal policies, data rules, and security requirements.",
     ],
     sections: [
@@ -321,7 +321,7 @@ const agreements: Record<AgreementKind, AgreementDocument> = {
           "ChemVault may also store synchronization records from ChemVault Mail, including super user and admin user lists, sync timestamps, source labels, and results of manual or future automated mail-admin synchronization.",
         ],
         clauses: [
-          "Permission and role records may be used to determine whether a user can access ChemVault File, Docs, Model, Extract, Molecule, Notif, Admin, API, and other services. ChemVault Mail runtime rights are determined by Mail role assignment.",
+          "Permission and role records may be used to determine whether a user can access ChemVault File, Docs, Model, Lab, Molecule, Notif, Admin, API, and other services. ChemVault Mail runtime rights are determined by Mail role assignment.",
           "Mail-account records may include mail address, display name, aliases, status, quota, linked Main Account, Mail role, and related mailbox metadata. Sending, receiving, and Mail login behavior follows ChemVault Mail role assignment.",
           "Administrative logs may record who changed a user, permission, role, mailbox, service access, page access, status, or security setting.",
         ],

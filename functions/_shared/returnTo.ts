@@ -1,6 +1,5 @@
 const allowedProductionHosts = new Set([
   "user.chemvault.science",
-  "app.chemvault.science",
   "file.chemvault.science",
   "files.chemvault.science",
   "files-staging.chemvault.science",
@@ -27,7 +26,6 @@ const allowedLocalHosts = new Set(["localhost", "127.0.0.1"]);
 const allowedPagesPreviewSuffixes = [
   ".chemvault-files.pages.dev",
   ".chemvault-user.pages.dev",
-  ".chemvault-app.pages.dev",
   ".chemvault-docs.pages.dev",
   ".chemvault-lab.pages.dev",
   ".uom-su-mail-system.pages.dev",

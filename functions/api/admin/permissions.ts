@@ -1,4 +1,4 @@
-import { qtmPermission } from "../../_shared/accessPolicy";
+import { isRetiredPermissionKey, qtmPermission } from "../../_shared/accessPolicy";
 import { isMailRoleManagedPermissionKey, requireAdmin } from "../../_shared/permissions";
 import { ApiError, handleApi, jsonResponse, readJson } from "../../_shared/responses";
 import { randomId } from "../../_shared/security";
@@ -38,7 +38,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
     const rows = await env.DB.prepare(`SELECT * FROM permissions ORDER BY category, key`).all<PermissionDefinition>();
     return jsonResponse(request, {
       canEdit: await canEditDefinitions(env.DB, user),
-      permissions: (rows.results || []).filter((row) => row.key !== qtmPermission && !isMailRoleManagedPermissionKey(row.key)).map(publicDefinition),
+      permissions: (rows.results || []).filter(({ key }) =>
+        key !== qtmPermission && !isMailRoleManagedPermissionKey(key) && !isRetiredPermissionKey(key)).map(publicDefinition),
     });
   });
 

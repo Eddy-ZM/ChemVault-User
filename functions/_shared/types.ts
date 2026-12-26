@@ -55,7 +55,6 @@ export interface Env {
   LAB_LIFECYCLE_URL?: string;
   NOTIFICATIONS_LIFECYCLE_URL?: string;
   MAIL_LIFECYCLE_URL?: string;
-  EXTRACT_LIFECYCLE_URL?: string;
   NODE_ENV?: string;
 }
 

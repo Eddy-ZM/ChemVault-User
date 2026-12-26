@@ -29,12 +29,10 @@ export interface PagePermissionGroup extends PageSeed {
 
 export const serviceCatalog: ServiceSeed[] = [
   { key: "chemvault_main", name: "Main" },
-  { key: "chemvault_app", name: "App" },
   { key: "chemvault_user", name: "User Center" },
   { key: "chemvault_file", name: "File" },
   { key: "chemvault_docs", name: "Docs" },
   { key: "chemvault_model", name: "Model" },
-  { key: "chemvault_extract", name: "Extract" },
   { key: "chemvault_molecule", name: "Molecule" },
   { key: "chemvault_notif", name: "Notif" },
   { key: "chemvault_admin", name: "Admin" },
@@ -58,7 +56,6 @@ export const pageCatalog: PageSeed[] = [
   { key: "model", path: "/model", name: "Model" },
   { key: "file", path: "/file", name: "File" },
   { key: "docs", path: "/docs", name: "Docs" },
-  { key: "extract", path: "/extract", name: "Extract" },
   { key: "molecule", path: "/molecule", name: "Molecule" },
   { key: "notif", path: "/notif", name: "Notif" },
 ];
@@ -155,7 +152,6 @@ const permissionKeysByPage: Record<string, string[]> = {
     "docs:publish",
     "docs:admin",
   ],
-  extract: ["page:extract:view"],
   molecule: ["page:molecule:view"],
   notif: ["page:notif:view"],
 };
@@ -169,12 +165,10 @@ const servicePermissions = [
   qtmPermission,
   uomMailSystemPermission,
   "service:chemvault_main:access",
-  "service:chemvault_app:access",
   "service:chemvault_user:access",
   "service:chemvault_file:access",
   "service:chemvault_docs:access",
   "service:chemvault_model:access",
-  "service:chemvault_extract:access",
   "service:chemvault_molecule:access",
   "service:chemvault_notif:access",
   "service:chemvault_admin:access",
@@ -206,7 +200,6 @@ const pagePermissions = [
   "page:model:view",
   "page:file:view",
   "page:docs:view",
-  "page:extract:view",
   "page:molecule:view",
   "page:notif:view",
 ];

@@ -249,7 +249,7 @@ function buildMailRow(userId: string, payload: AdminCreateMailboxPayload, now: s
 function defaultConnectedServiceStatements(env: Env, userId: string, now: string): D1PreparedStatement[] {
   return [
     ["search", "active"],
-    ["extract", "active"],
+    ["lab", "active"],
     ["files", "active"],
     ["molecule", "coming_soon"],
     ["notif", "not_connected"],

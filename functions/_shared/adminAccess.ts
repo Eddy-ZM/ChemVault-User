@@ -1,5 +1,5 @@
 import { publicUserColumns } from "./db";
-import { qtmPermission } from "./accessPolicy";
+import { isRetiredPageKey, isRetiredPermissionKey, isRetiredServiceKey, qtmPermission } from "./accessPolicy";
 import { isQtmOwner, qtmIssuerSql } from "./qtmAccess";
 import { permissionSeeds, codexAccessPermission, pageCatalog, pagePermissionGroups, serviceCatalog } from "./permissionCatalog";
 import {
@@ -72,15 +72,16 @@ function grants(row: AccessRow): AccessSnapshot {
   const permissions: PermissionGrant[] = JSON.parse(row.ordinary);
   const roles: PermissionGrant[] = JSON.parse(row.roles);
   const services: AccessSnapshot["services"] = JSON.parse(row.services);
+  const pages: AccessSnapshot["pages"] = JSON.parse(row.pages);
   if (row.qtm) permissions.push(...directGrant(qtmPermission, row.qtm, row.qtmIssuer));
   if (row.qtmRole) roles.push({ key: qtmPermission, effect: row.qtmRole });
   if (row.signIn) permissions.push({ key: codexAccessPermission, effect: row.signIn });
   if (row.signInRole) roles.push({ key: codexAccessPermission, effect: row.signInRole });
   return {
-    userPermissions: permissions.filter(({ key }) => !isMailRoleManagedPermissionKey(key)),
-    rolePermissions: roles.filter(({ key }) => !isMailRoleManagedPermissionKey(key)),
-    pages: JSON.parse(row.pages),
-    services: services.filter(({ key }) => !isMailRoleManagedServiceKey(key)),
+    userPermissions: permissions.filter(({ key }) => !isMailRoleManagedPermissionKey(key) && !isRetiredPermissionKey(key)),
+    rolePermissions: roles.filter(({ key }) => !isMailRoleManagedPermissionKey(key) && !isRetiredPermissionKey(key)),
+    pages: pages.filter(({ key }) => !isRetiredPageKey(key)),
+    services: services.filter(({ key }) => !isMailRoleManagedServiceKey(key) && !isRetiredServiceKey(key)),
   };
 }
 
@@ -147,7 +148,8 @@ export async function readAdminAccess(db: D1Database, actor: UserRow, id: string
 
   // The workspace is a built-in permission. Existing installations don't
   // need a database migration or a user-editable permission definition.
-  const catalog = (definitions?.results || []).filter(({ key }) => !isMailRoleManagedPermissionKey(key) && key !== qtmPermission);
+  const catalog = (definitions?.results || []).filter(({ key }) =>
+    !isMailRoleManagedPermissionKey(key) && !isRetiredPermissionKey(key) && key !== qtmPermission);
   if (includeBindings) {
     const workspace = permissionSeeds.find(({ key }) => key === qtmPermission);
     if (workspace) catalog.push({ ...workspace, id: qtmPermission, created_at: "" });

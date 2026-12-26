@@ -52,7 +52,7 @@ export async function getUserById(db: D1Database, id: string): Promise<UserRow |
 export async function insertDefaultServices(db: D1Database, userId: string, now: string): Promise<void> {
   const services = [
     { service: "search", status: "active" },
-    { service: "extract", status: "active" },
+    { service: "lab", status: "active" },
     { service: "files", status: "active" },
     { service: "molecule", status: "coming_soon" },
     { service: "notif", status: "not_connected" },

@@ -17,9 +17,16 @@ describe("CORS policy", () => {
     }
   });
 
-  it("does not allow unregistered origins", () => {
+  it("keeps Lab's authenticated origin", () => {
+    const origin = "https://lab.chemvault.science";
+    const headers = corsHeaders(new Request("https://user.chemvault.science/api/access/check", { headers: { origin } }));
+    expect(headers.get("Access-Control-Allow-Origin")).toBe(origin);
+    expect(headers.get("Access-Control-Allow-Credentials")).toBe("true");
+  });
+
+  it.each(["https://example.com", "https://app.chemvault.science", "https://preview.chemvault-app.pages.dev"])("rejects %s", origin => {
     const headers = corsHeaders(new Request("https://user.chemvault.science/api/access/check", {
-      headers: { origin: "https://example.com" },
+      headers: { origin },
     }));
 
     expect(headers.has("Access-Control-Allow-Origin")).toBe(false);

@@ -7,6 +7,9 @@ import {
   hasConsoleRole,
   isMailRoleManagedPermissionKey,
   isMailRoleManagedServiceKey,
+  isRetiredPageKey,
+  isRetiredPermissionKey,
+  isRetiredServiceKey,
   type AccessDecision,
   type AccessRules,
 } from "./accessPolicy";
@@ -102,7 +105,7 @@ export function directGrant(key: string, effect: PermissionEffect, issuer?: stri
   if (key === qtmPermission && effect === "allow") {
     return isQtmOwnerId(issuer) ? [{ key, effect, qtmOwnerApproved: true }] : [];
   }
-  return isMailRoleManagedPermissionKey(key) ? [] : [{ key, effect }];
+  return isMailRoleManagedPermissionKey(key) || isRetiredPermissionKey(key) ? [] : [{ key, effect }];
 }
 
 export async function loadAccessSnapshot(db: D1Database, user: UserRow): Promise<AccessSnapshot> {
@@ -126,10 +129,10 @@ export async function loadAccessSnapshot(db: D1Database, user: UserRow): Promise
   ]);
 
   return {
-    rolePermissions: (rolePermissions.results || []).filter((grant) => !isMailRoleManagedPermissionKey(grant.key)),
+    rolePermissions: (rolePermissions.results || []).filter(({ key }) => !isMailRoleManagedPermissionKey(key) && !isRetiredPermissionKey(key)),
     userPermissions: (userPermissions.results || []).flatMap(({ key, effect, issuer }) => directGrant(key, effect, issuer)),
-    services: (services.results || []).filter((grant) => !isMailRoleManagedServiceKey(grant.key)),
-    pages: pages.results || [],
+    services: (services.results || []).filter(({ key }) => !isMailRoleManagedServiceKey(key) && !isRetiredServiceKey(key)),
+    pages: (pages.results || []).filter(({ key }) => !isRetiredPageKey(key)),
   };
 }
 
@@ -180,10 +183,10 @@ export async function enrichPublicUser<T extends { id: string }>(db: D1Database,
   return {
     permissions,
     services: [
-      ...(services.results || []).map((row) => row.service_key).filter((key) => key !== "qtm"),
+      ...(services.results || []).map((row) => row.service_key).filter((key) => key !== "qtm" && !isRetiredServiceKey(key)),
       ...(permissions.includes(qtmPermission) ? ["qtm"] : []),
     ],
-    pages: (pages.results || []).map((row) => row.page_key),
+    pages: (pages.results || []).map((row) => row.page_key).filter((key) => !isRetiredPageKey(key)),
     mailAccount,
   };
 }

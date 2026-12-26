@@ -132,6 +132,36 @@ function auditCount() {
 }
 
 describe("admin access snapshot and writes", () => {
+  it("keeps Lab's previous connection status until its own row exists", async () => {
+    const request = new Request("https://local.test/api/user/services", { headers: { cookie } });
+    const connections = async () => {
+      const response = await listServices({ env, request } as never) as Response;
+      expect(response.status).toBe(200);
+      const { services } = await response.json<{ services: { service: string }[] }>();
+      return services.filter(({ service }) => ["lab", "extract", "app"].includes(service));
+    };
+    await db.exec("INSERT INTO connected_services VALUES ('old','operator','extract','not_connected','2025')");
+    expect(await connections()).toMatchObject([{ service: "lab", name: "ChemVault Lab", status: "not_connected", connectedAt: "2025" }]);
+    await db.exec("INSERT INTO connected_services VALUES ('current','operator','lab','active','2026')");
+    expect(await connections()).toMatchObject([{ service: "lab", status: "active", connectedAt: "2026" }]);
+  });
+
+  it("hides retired grants from the editor and rejects new assignments even with historical definitions", async () => {
+    await db.exec(`
+      INSERT INTO service_access (id,user_id,service_key,status,created_at,updated_at)
+        VALUES ('app','target','chemvault_app','active','2026','2026');
+      INSERT INTO user_permissions (id,user_id,permission_key,effect,created_at)
+        VALUES ('oldperm','target','service:chemvault_extract:access','allow','2026');
+      INSERT INTO page_access (id,user_id,page_key,status,created_at,updated_at)
+        VALUES ('extract','target','extract','active','2026','2026');
+    `);
+    const data = await read();
+    expect(JSON.stringify(data)).not.toMatch(/chemvault_app|chemvault_extract|\bextract\b/);
+    expect((await save(data, "permissions", { permissions: [{ key: "service:chemvault_app:access", effect: "allow" }] })).status).toBe(400);
+    expect((await save(data, "services", { services: [{ serviceKey: "chemvault_extract", status: "active" }] })).status).toBe(400);
+    expect((await save(data, "pages", { pages: [{ pageKey: "extract", status: "active" }] })).status).toBe(400);
+  });
+
   it("returns authoritative gates from one target, with no provider metadata or hidden Mail records", async () => {
     const data = await read();
     expect(data).toMatchObject({
