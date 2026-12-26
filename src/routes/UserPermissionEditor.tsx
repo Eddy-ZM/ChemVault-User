@@ -72,31 +72,31 @@ function WorkspaceGrant({ model }: { model: Model }) {
   const direct = draft.permissions[qtmPermission];
   const occupied = !qtm && changes.length > 0;
   const outcome = evaluateAccessPath(preview, { permission: qtmPermission });
-  const eligible = access.bootstrapPermissions.includes(qtmPermission);
-  const blocked = outcome.blockedBy === "account" || access.rolePermissions.some(({ key, effect }) => key === qtmPermission && effect === "deny");
-  const disabled = locked || !access.canManageQtm || occupied || blocked;
+  const owner = access.bootstrapPermissions.includes(qtmPermission);
+  const blocked = outcome.blockedBy === "account" || outcome.reason === "service_disabled" ||
+    access.rolePermissions.some(({ key, effect }) => key === qtmPermission && effect === "deny");
+  const disabled = locked || !access.canManageQtm || occupied;
   const saved = access.permissions.find(({ key }) => key === qtmPermission)?.effect ?? "inherit";
   return (
     <div className="admin-panel workspace-access">
       <ShieldCheck size={20} aria-hidden="true" />
       <div>
         <h3>QTM Workspace {qtm && <span className="preview-label">Preview</span>}</h3>
-        <div className="grant-note">{direct === "inherit" ? "Account default" : direct === "allow" ? "Direct allow" : "Direct deny"}
+        <div className="grant-note">{direct === "inherit" ? (owner ? "Owner default · On" : "Default · Off") : direct === "allow" ? "Direct allow" : "Direct deny"}
           {direct !== "inherit" && access.canManageQtm && !qtm && <button className="admin-link remove-rule" type="button"
-            disabled={disabled} onClick={() => stage([{ domain: "permissions", key: qtmPermission, value: "inherit" }])}>
-            Restore default
+            disabled={disabled || (blocked && direct === "deny")} onClick={() => stage([{ domain: "permissions", key: qtmPermission, value: "inherit" }])}>
+            {owner ? "Restore owner default" : direct === "allow" ? "Remove grant" : "Restore default"}
           </button>}
         </div>
-        <p id="qtm-access-policy">{!eligible ? "Reserved for the designated personal account. Roles and bulk edits cannot grant access."
-          : !access.canManageQtm ? "Only the designated administrator can change their own workspace access."
-          : blocked ? "An account or role restriction currently blocks access."
+        <p id="qtm-access-policy">{!access.canManageQtm ? "Only the QTM owner can change this account’s access."
+          : blocked ? "An account, service or role restriction currently blocks access."
           : occupied ? "Save or reset other changes before editing QTM Workspace."
-          : "Turning off workspace access keeps your work and your User Center access intact."}</p>
+          : "Only this account can use its workspace. Other members of the same role receive no access. Work files expire after five days."}</p>
       </div>
       <div className="workspace-toggle">
         <ResultBadge decision={outcome} />
         <button type="button" role="switch" aria-label="Allow QTM Workspace" aria-describedby="qtm-access-policy"
-          aria-checked={outcome.allowed === true} disabled={disabled} className="access-switch"
+          aria-checked={outcome.allowed === true} disabled={disabled || blocked} className="access-switch"
           onClick={() => stage([{ domain: "permissions", key: qtmPermission, value: qtm ? saved : outcome.allowed ? "deny" : "allow" }])}>
           <span />
         </button>

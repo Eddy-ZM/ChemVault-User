@@ -52,7 +52,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
       throw new ApiError("UNAUTHORIZED", "User System user is not active.", 401);
     }
     if (audience === qtmAudience) {
-      if (!payload.sessionTag || !(await qtmAccessActive(env, user, payload.sessionTag))) {
+      if (user.id !== payload.sub || !payload.sessionTag || !(await qtmAccessActive(env, user, payload.sessionTag))) {
         throw new ApiError("FORBIDDEN", "QTM access is restricted.", 403);
       }
       return jsonResponse(request, {

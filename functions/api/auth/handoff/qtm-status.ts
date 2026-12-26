@@ -10,8 +10,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
     const proof = await readQtmStatusProof(env, auth.match(/^Bearer ([\w.-]+)$/i)?.[1] || "");
     if (!proof || new URL(request.url).search) throw new ApiError("UNAUTHORIZED", "Invalid status proof.", 401);
     const user = await getUserById(env.DB, proof.sub);
-    if (!user || !(await qtmAccessActive(env, user, proof.tag))) {
+    if (!user || user.id !== proof.sub || !(await qtmAccessActive(env, user, proof.tag))) {
       throw new ApiError("FORBIDDEN", "QTM access is restricted.", 403);
     }
-    return jsonResponse(request, { allowed: true }, { headers: { "Cache-Control": "no-store" } });
+    return jsonResponse(request, { allowed: true, subject: user.id }, { headers: { "Cache-Control": "no-store" } });
   });

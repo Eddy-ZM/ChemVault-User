@@ -1,9 +1,10 @@
 import { publicUserColumns } from "./db";
 import { qtmPermission } from "./accessPolicy";
-import { isQtmOwner } from "./qtmAccess";
+import { isQtmOwner, qtmIssuerSql } from "./qtmAccess";
 import { permissionSeeds, codexAccessPermission, pageCatalog, pagePermissionGroups, serviceCatalog } from "./permissionCatalog";
 import {
   assertActorCanManageTarget,
+  directGrant,
   effectivePermissionKeys,
   evaluatePermission,
   hasAdminRole,
@@ -23,6 +24,8 @@ export type AccessDomain = AccessEndpoint | "saml" | "qtm";
 interface AccessRow extends Omit<UserRow, "password_hash"> {
   ordinary: string;
   qtm: PermissionGrant["effect"] | null;
+  qtmIssuer: string | null;
+  qtmService: string | null;
   qtmRole: PermissionGrant["effect"] | null;
   signIn: PermissionGrant["effect"] | null;
   signInRole: PermissionGrant["effect"] | null;
@@ -46,6 +49,8 @@ function accessSql(includeBindings: boolean) {
        FROM (SELECT permission_key,effect FROM user_permissions WHERE user_id=u.id
              AND permission_key NOT IN ('${codexAccessPermission}', '${qtmPermission}') ORDER BY permission_key)) AS ordinary,
     (SELECT effect FROM user_permissions WHERE user_id=u.id AND permission_key='${qtmPermission}') AS qtm,
+    (SELECT ${qtmIssuerSql} FROM user_permissions WHERE user_id=u.id AND permission_key='${qtmPermission}') AS qtmIssuer,
+    (SELECT status FROM service_access WHERE user_id=u.id AND service_key='qtm') AS qtmService,
     (SELECT effect FROM role_permissions WHERE system_role=COALESCE(u.system_role,'user')
        AND permission_key='${qtmPermission}') AS qtmRole,
     (SELECT effect FROM user_permissions WHERE user_id=u.id AND permission_key='${codexAccessPermission}') AS signIn,
@@ -67,7 +72,7 @@ function grants(row: AccessRow): AccessSnapshot {
   const permissions: PermissionGrant[] = JSON.parse(row.ordinary);
   const roles: PermissionGrant[] = JSON.parse(row.roles);
   const services: AccessSnapshot["services"] = JSON.parse(row.services);
-  if (row.qtm) permissions.push({ key: qtmPermission, effect: row.qtm });
+  if (row.qtm) permissions.push(...directGrant(qtmPermission, row.qtm, row.qtmIssuer));
   if (row.qtmRole) roles.push({ key: qtmPermission, effect: row.qtmRole });
   if (row.signIn) permissions.push({ key: codexAccessPermission, effect: row.signIn });
   if (row.signInRole) roles.push({ key: codexAccessPermission, effect: row.signInRole });
@@ -87,7 +92,7 @@ const fields = {
   permissions: accessFields,
   pages: accessFields,
   services: accessFields,
-  qtm: ["qtm", "qtmRole"],
+  qtm: ["qtm", "qtmIssuer", "qtmRole", "qtmService"],
   saml: ["signIn", "signInRole", "bindings"],
 } as const;
 const pathKeys = new Set([
@@ -151,7 +156,7 @@ export async function readAdminAccess(db: D1Database, actor: UserRow, id: string
     actor, delegate, row, endpoint, restriction,
     snapshot: grants(row),
     definitions: catalog,
-    canManageQtm: !restriction && actor.id === row.id && hasAdminRole(actor) && isQtmOwner(actor) && isQtmOwner(row),
+    canManageQtm: !restriction && hasAdminRole(actor) && isQtmOwner(actor),
     samlMailbox: verifiedSamlMailbox(row, JSON.parse(row.bindings)),
     canManageSaml: !restriction && canManageSamlAccess(actor),
   };
@@ -168,10 +173,12 @@ export function accessWriteGuard(state: AdminAccess, domain: AccessDomain, legac
     WHERE ${columns.map((field) => `target.${field} IS ?`).join(" AND ")})`;
   const authority = `EXISTS (SELECT 1 FROM (${accessSql(false)}) AS actor
     WHERE actor.role=? AND actor.system_role=? AND actor.status='active' AND actor.global_status='active'
+    ${domain === "qtm" ? "AND actor.email IS ?" : ""}
     ${delegate ? "AND actor.roles IS ? AND actor.ordinary IS ?" : ""})`;
   return {
     sql: `${target} AND ${authority}`,
     values: [row.id, ...columns.map((field) => row[field]), actor.id, actor.role, actor.system_role,
+      ...(domain === "qtm" ? [actor.email] : []),
       ...(delegate ? [delegate.roles, delegate.ordinary] : [])],
   };
 }

@@ -179,6 +179,9 @@ export function levelInputs(group: PermissionPageGroup, level: Exclude<PagePermi
 // Merge the draft with the complete snapshot, including records outside the current catalog.
 export function previewAccess(data: AccessSnapshot, changes: AccessChange[]): AccessSnapshot {
   if (!changes.length) return data;
+  const qtmApproved = changes.some((change) => change.domain === "permissions" && change.key === qtmPermission)
+    ? data.canManageQtm
+    : data.permissions.some(({ key, qtmOwnerApproved }) => key === qtmPermission && qtmOwnerApproved);
   const permissions = new Map(data.permissions.map(({ key, effect }) => [key, effect]));
   const pages = new Map(data.pageAccess.map(({ pageKey, status }) => [pageKey, status]));
   const services = new Map(data.serviceAccess.map(({ serviceKey, status }) => [serviceKey, status]));
@@ -195,7 +198,10 @@ export function previewAccess(data: AccessSnapshot, changes: AccessChange[]): Ac
   }
   return {
     ...data,
-    permissions: Array.from(permissions, ([key, effect]) => ({ key, effect })),
+    permissions: Array.from(permissions, ([key, effect]) => ({
+      key, effect,
+      ...(key === qtmPermission && effect === "allow" && qtmApproved ? { qtmOwnerApproved: true } : {}),
+    })),
     pageAccess: Array.from(pages, ([pageKey, status]) => ({ pageKey, status })),
     serviceAccess: Array.from(services, ([serviceKey, status]) => ({ serviceKey, status })),
   };
@@ -210,7 +216,7 @@ export function accessPayload(data: AccessSnapshot, editor: AccessEditor, change
     throw new Error("Review the scope of these changes before saving.");
   }
   if (qtmOnly && (changes.length !== 1 || editor !== "permissions" || !data.canManageQtm)) {
-    throw new Error("Review QTM Workspace separately for the designated account.");
+    throw new Error("Only the QTM owner can change workspace access. Review this account separately.");
   }
   if (samlOnly && (changes.length !== 1 || editor !== "permissions" || !data.canManageSaml || (changes[0].value === "allow" && !data.samlMailbox))) {
     throw new Error("Review OpenAI sign-in separately and check the verified mailbox.");

@@ -194,7 +194,12 @@ export function AccessReview({ model }: { model: Editor }) {
           </button>
         </>}>
         <div className="access-review admin-ui">
-          {qtm && <p className="admin-notice">This changes access to your personal QTM workspace only. You can return to User Center to turn it back on.</p>}
+          {qtm && <p className="admin-notice">
+            {evaluateAccessPath(preview, { permission: qtmPermission }).allowed
+              ? "Allow this account to use its own QTM workspace? Work files expire after five days."
+              : "Revoke this account’s QTM access? Existing sessions will lose access at the next check."}
+            {" "}No other account or role will change.
+          </p>}
           {saml && <p className="admin-notice">Verified mailbox · {access.samlMailbox || "Unavailable"}. This only changes the individual sign-in grant. OpenAI decides workspace membership.</p>}
           {elevated && !saml && <p className="admin-notice"><AlertTriangle size={17} /> Administrative rules are changing. Console entry still requires an admin role.</p>}
           {enablesUserApi && <p className="admin-notice">View Users can give access to administrative user data through the API, even without console entry.</p>}

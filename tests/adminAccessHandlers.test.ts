@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { evaluateAccessPath } from "../functions/_shared/accessPolicy";
 import type { AccessDomain, AccessEndpoint } from "../functions/_shared/adminAccess";
 import { createSession } from "../functions/_shared/auth";
+import { getUserById } from "../functions/_shared/db";
+import { createUserSystemHandoffToken, qtmAudience } from "../functions/_shared/handoff";
+import { onRequestGet as verifyHandoff } from "../functions/api/auth/handoff/verify";
+import { onRequestGet as checkQtm } from "../functions/api/auth/handoff/qtm-status";
+import { onRequestGet as listServices } from "../functions/api/user/services";
 import { pagePermissionGroups, serviceCatalog } from "../functions/_shared/permissionCatalog";
 import type { Env } from "../functions/_shared/types";
 import * as pages from "../functions/api/admin/users/[id]/pages";
@@ -86,6 +91,31 @@ async function save(data: AccessResponse, domain: AccessDomain, entries: Record<
 
 function saveQtm(data: AccessResponse, effect: string) {
   return save(data, "qtm", { permissions: [{ key: "service:qtm:access", effect }] });
+}
+
+function designateOperator() {
+  vi.spyOn(qtmAccess, "isQtmOwner").mockImplementation(({ id, email }) => id === "operator" && email === "operator@example.test");
+  vi.spyOn(qtmAccess, "isQtmOwnerId").mockImplementation((id) => id === "operator");
+}
+
+async function qtmClient(userId: string) {
+  const user = await getUserById(db, userId);
+  const session = await createSession({ env, request: new Request(origin), userId });
+  const token = await createUserSystemHandoffToken(env, user!, qtmAudience, "a".repeat(43), session.sessionId);
+  const get = async (handler: PagesFunction<Env>, path: string, headers: HeadersInit) => {
+    const request = new Request("https://local.test/api/" + path, { headers });
+    return await handler({ env, request } as never) as Response;
+  };
+  return {
+    verify: () => get(verifyHandoff, "auth/handoff/verify?audience=" + qtmAudience, { authorization: "Bearer " + token }),
+    status: (proof: string) => get(checkQtm, "auth/handoff/qtm-status", { authorization: "Bearer " + proof }),
+    connected: async () => {
+      const result = await get(listServices, "user/services", { cookie: "chemvault_session=" + session.token });
+      expect(result.status).toBe(200);
+      expect(result.headers.get("cache-control")).toContain("no-store");
+      return (await result.json<{ services: { service: string }[] }>()).services.some(({ service }) => service === "qtm");
+    },
+  };
 }
 
 function signIn(data: AccessResponse, effect: string) {
@@ -199,7 +229,8 @@ describe("admin access snapshot and writes", () => {
     expect(evaluateAccessPath(current, { page: "docs" }).allowed).toBe(true);
     expect((await saveQtm(current, "deny")).status).toBe(403);
     const final = await read();
-    expect(final.permissions.some(({ key }) => key === "service:qtm:access")).toBe(true);
+    expect(final.permissions.some(({ key }) => key === "service:qtm:access")).toBe(false);
+    expect((await stored()).permissions).toContainEqual(expect.objectContaining({ id: "other", effect: "allow" }));
 
     expect(final.pageAccess).toEqual(current.pageAccess);
     expect(final.serviceAccess).toEqual(current.serviceAccess);
@@ -250,12 +281,12 @@ describe("admin access snapshot and writes", () => {
     const outsider = await mine();
     expect(outsider.canManageQtm).toBe(false);
     expect((await saveQtm(outsider, "allow")).status).toBe(403);
-    vi.spyOn(qtmAccess, "isQtmOwner").mockImplementation(({ id }) => id === "operator");
+    designateOperator();
     const initial = await mine();
     const permission = "service:qtm:access";
     expect(initial.canManageQtm).toBe(true);
     expect(evaluateAccessPath(initial, { permission }).allowed).toBe(true);
-    expect((await saveQtm(await read(), "allow")).status).toBe(403);
+    expect((await read()).canManageQtm).toBe(true);
     expect((await call("permissions", { permissions: [{ key: permission, effect: "deny" }] }, "operator")).status).toBe(400);
     for (const key of ["api:read", "codex.access"]) {
       expect((await save(initial, "qtm", { permissions: [{ key: permission, effect: "deny" }, { key, effect: "deny" }] })).status).toBe(400);
@@ -275,6 +306,71 @@ describe("admin access snapshot and writes", () => {
     expect((await saveQtm(restored, "inherit")).status).toBe(200);
     expect((await mine()).permissions.some((rule) => rule.key === permission)).toBe(false);
     expect(await auditCount()).toBe(3);
+  });
+
+  it("opens only the owner-approved account and rechecks the same subject, live grant and session", async () => {
+    designateOperator();
+    const key = "service:qtm:access";
+    await db.exec(`
+      INSERT INTO users (id,email,password_hash,name,system_role,created_at,updated_at) VALUES
+        ('peer','peer@example.test','','Peer','user','2026','2026');
+      INSERT INTO role_permissions (id,system_role,permission_key,effect,created_at) VALUES ('legacy','user','${key}','allow','2026');
+      INSERT INTO user_permissions (id,user_id,permission_key,effect,created_at,granted_by) VALUES
+        ('old-allow','target','${key}','allow','2026','operator'), ('qtmv2_wrong','peer','${key}','allow','2026','target');
+      INSERT INTO service_access (id,user_id,service_key,status,created_at,updated_at) VALUES
+        ('legacy','target','qtm','active','2026','2026');
+    `);
+    const member = await qtmClient("target");
+    const peer = await qtmClient("peer");
+    const initial = await read();
+    expect(await member.connected()).toBe(false);
+    expect((await member.verify()).status).toBe(403);
+    expect(evaluateAccessPath(initial, { permission: key }).allowed).toBe(false);
+    const changes = stageChanges(initial, [], [{ domain: "permissions", key, value: "allow" }]);
+    expect(evaluateAccessPath(previewAccess(initial, changes), { permission: key }).allowed).toBe(true);
+    expect((await call("permissions", accessPayload(initial, "permissions", changes))).status).toBe(200);
+    const granted = await read();
+    expect(granted.effectivePermissions).toContain(key);
+    expect(await member.connected()).toBe(true);
+    expect(await peer.connected()).toBe(false);
+    expect((await peer.verify()).status).toBe(403);
+    const verified = await member.verify();
+    expect(verified.status).toBe(200);
+    const { access, user } = await verified.json<{ access: { proof: string }; user: { id: string } }>();
+    expect(user).toEqual({ id: "target" });
+    expect(await (await member.status(access.proof)).json()).toEqual({ subject: user.id, allowed: true });
+    expect((await saveQtm(initial, "deny")).status).toBe(409);
+    await db.exec("UPDATE role_permissions SET effect='deny' WHERE id='legacy'");
+    expect((await member.status(access.proof)).status).toBe(403);
+    expect((await saveQtm(await read(), "allow")).status).toBe(400);
+    await db.exec("UPDATE role_permissions SET effect='allow' WHERE id='legacy'; UPDATE service_access SET status='suspended' WHERE id='legacy'");
+    expect((await member.status(access.proof)).status).toBe(403);
+    expect((await saveQtm(granted, "deny")).status).toBe(409);
+    await db.exec("UPDATE service_access SET status='active' WHERE id='legacy'; UPDATE users SET global_status='disabled' WHERE id='target'");
+    expect((await member.status(access.proof)).status).toBe(403);
+    await db.exec("UPDATE users SET global_status='active' WHERE id='target'");
+    expect((await saveQtm(await read(), "deny")).status).toBe(200);
+    expect((await member.status(access.proof)).status).toBe(403);
+    expect(await member.connected()).toBe(false);
+    expect((await saveQtm(await read(), "allow")).status).toBe(200);
+    expect((await member.verify()).status).toBe(200);
+    await db.exec("DELETE FROM sessions WHERE user_id='target'");
+    expect((await member.status(access.proof)).status).toBe(403);
+    expect((await member.verify()).status).toBe(403);
+    expect((await saveQtm(await read(), "inherit")).status).toBe(200);
+    expect((await read()).effectivePermissions).not.toContain(key);
+    expect(await auditCount()).toBe(4);
+  });
+
+  it("does not accept a forged QTM grant from an unrelated owner, even for their own account", async () => {
+    await db.exec("UPDATE users SET system_role='owner' WHERE id='operator'");
+    const mine = await (await call("permissions", undefined, "operator")).json<AccessResponse>();
+    expect(mine.canManageQtm).toBe(false);
+    expect((await save(mine, "qtm", {
+      permissions: [{ key: "service:qtm:access", effect: "allow", qtmOwnerApproved: true }],
+    })).status).toBe(403);
+    expect((await saveQtm(await read(), "allow")).status).toBe(403);
+    expect(await auditCount()).toBe(0);
   });
 
   it("supports explicit legacy combined SSO updates and rejects stale sign-in echoes", async () => {
@@ -363,9 +459,9 @@ describe("admin access snapshot and writes", () => {
     expect((await save(await read(), endpoint, patch)).status).toBe(200);
   });
 
-  it("rechecks the workspace owner identity inside the writing transaction", async () => {
-    vi.spyOn(qtmAccess, "isQtmOwner").mockImplementation(({ id, email }) => id === "operator" && email === "operator@example.test");
-    const data = await (await call("permissions", undefined, "operator")).json<AccessResponse>();
+  it.each(["operator", "target"])("rechecks the workspace owner identity when changing %s inside the transaction", async (id) => {
+    designateOperator();
+    const data = await (await call("permissions", undefined, id)).json<AccessResponse>();
     const batch = db.batch.bind(db);
     vi.spyOn(db, "batch").mockImplementationOnce(async (statements) => {
       await db.exec("UPDATE users SET email='other@example.test' WHERE id='operator'");

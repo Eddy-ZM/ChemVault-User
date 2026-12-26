@@ -9,6 +9,8 @@ import {
   type AdminAccess,
 } from "./adminAccess";
 import { qtmPermission } from "./accessPolicy";
+import { qtmGrantPrefix } from "./qtmAccess";
+import { isUserActive } from "./userStatus";
 import { codexAccessPermission, pageCatalog, serviceCatalog } from "./permissionCatalog";
 import { isMailRoleManagedPermissionKey, makeAuditDetails, requireAdmin } from "./permissions";
 import { ApiError, handleApi, readJson } from "./responses";
@@ -138,6 +140,10 @@ async function parseChanges(state: AdminAccess, input: unknown) {
   const domain: AccessDomain = qtmOnly ? "qtm" : onlySignIn ? "saml" : endpoint;
   if (delta && typeof payload.expectedRevision !== "string") invalid("An access revision is required for this change.");
   if (delta && payload.expectedRevision !== await accessRevision(row, domain)) throw accessConflict();
+  if (qtmOnly && permissions.get(qtmPermission) === "allow" &&
+    (!isUserActive(row) || row.qtmRole === "deny" || (row.qtmService !== null && row.qtmService !== "active"))) {
+    invalid("An account, service or role restriction blocks QTM Workspace access.");
+  }
   if (saml === "allow") {
     if (!samlMailbox) invalid("A single active, verified ChemVault mailbox is required for OpenAI sign-in.");
     if (payload.expectedSamlMailbox !== samlMailbox) {
@@ -190,7 +196,9 @@ async function applyChanges(db: D1Database, request: Request, state: AdminAccess
     const { table, column, value, prefix } = collections[collection];
     const items = changes.filter((change) => change.collection === collection);
     const remove = items.filter(({ after }) => after === "inherit").map(({ key }) => key);
-    const put = items.filter(({ after }) => after !== "inherit").map(({ key, after }) => ({ id: randomId(prefix), key, after }));
+    const put = items.filter(({ after }) => after !== "inherit").map(({ key, after }) => ({
+      id: randomId(domain === "qtm" ? qtmGrantPrefix : prefix), key, after,
+    }));
     if (remove.length) {
       batch.push(db.prepare(
         `DELETE FROM ${table} WHERE user_id=? AND ${column} IN (SELECT value FROM json_each(?))
@@ -204,7 +212,8 @@ async function applyChanges(db: D1Database, request: Request, state: AdminAccess
         `INSERT INTO ${table} (id,user_id,${column},${value},granted_by,created_at${updated ? ",updated_at" : ""})
          SELECT json_extract(value,'$.id'), ?, json_extract(value,'$.key'), json_extract(value,'$.after'), ?, ?${updated ? ",?" : ""}
            FROM json_each(?) WHERE EXISTS (SELECT 1 FROM audit_logs WHERE id=?)
-         ON CONFLICT(user_id,${column}) DO UPDATE SET ${value}=excluded.${value}, granted_by=excluded.granted_by,
+         ON CONFLICT(user_id,${column}) DO UPDATE SET ${domain === "qtm" ? "id=excluded.id," : ""}
+           ${value}=excluded.${value}, granted_by=excluded.granted_by,
            ${timestamp}=excluded.${timestamp}`,
       ).bind(row.id, actor.id, now, ...(updated ? [now] : []), JSON.stringify(put), auditId));
     }

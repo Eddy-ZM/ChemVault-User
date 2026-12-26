@@ -2,6 +2,10 @@ import { ArrowUpRight } from "lucide-react";
 import type { ConnectedService } from "../lib/types";
 
 const services: Record<string, { title: string; description: string; site?: string; href?: string; path?: string }> = {
+  qtm: {
+    title: "QTM Workspace", description: "Open your private quantum chemistry workspace. Work files expire after five days.",
+    href: "https://qtm.ziwenmu.com/",
+  },
   search: {
     title: "Knowledge library", description: "Browse chemistry topics and look up molecules.",
     site: "main", href: "https://chemvault.science/knowledge", path: "/knowledge",

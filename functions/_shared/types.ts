@@ -120,6 +120,7 @@ export interface PermissionDefinition {
 export interface PermissionGrant {
   key: string;
   effect: PermissionEffect;
+  qtmOwnerApproved?: boolean;
 }
 
 export interface AccessGrant {

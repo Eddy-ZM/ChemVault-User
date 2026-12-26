@@ -278,7 +278,7 @@ export const permissionSeeds: PermissionSeed[] = [
         .map((part) => part.replace(/_/g, " "))
         .join(" / "),
   description: key === qtmPermission
-    ? "Only the registered account on an approved private device can open QTM. Deny suspends access."
+    ? "The QTM owner grants each account a separate workspace. Deny suspends access."
     : key === uomMailSystemPermission
     ? "Allows the user to access the University of Manchester Student Representative Mail System and create official Student Representative announcements."
     : key === uomMailSystemFullAccessPermission

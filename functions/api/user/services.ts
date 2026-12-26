@@ -1,4 +1,5 @@
 import { requireUser } from "../../_shared/auth";
+import { canAccessService, loadAccessSnapshot } from "../../_shared/permissions";
 import { handleApi, jsonResponse } from "../../_shared/responses";
 import type { Env } from "../../_shared/types";
 
@@ -33,9 +34,12 @@ const serviceCatalog = [
 export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
   handleApi(request, async () => {
     const { user } = await requireUser(env, request);
-    const rows = await env.DB.prepare(`SELECT service, status, created_at FROM connected_services WHERE user_id = ?`)
-      .bind(user.id)
-      .all<{ service: string; status: string; created_at: string }>();
+    const [rows, snapshot] = await Promise.all([
+      env.DB.prepare(`SELECT service, status, created_at FROM connected_services WHERE user_id = ?`)
+        .bind(user.id)
+        .all<{ service: string; status: string; created_at: string }>(),
+      loadAccessSnapshot(env.DB, user),
+    ]);
 
     const statusByService = new Map((rows.results || []).map((row) => [row.service, row]));
     const services = serviceCatalog.map((entry) => ({
@@ -44,5 +48,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ env, request }) =>
       connectedAt: statusByService.get(entry.service)?.created_at || null,
     }));
 
-    return jsonResponse(request, { services });
+    const workspace = canAccessService(user, snapshot, "qtm").allowed ? [{
+      service: "qtm", name: "QTM Workspace", status: "active", connectedAt: null,
+      description: "Open your private quantum chemistry workspace. Work files expire after five days.",
+    }] : [];
+    return jsonResponse(request, { services: [...services, ...workspace] }, { headers: { "Cache-Control": "no-store" } });
   });

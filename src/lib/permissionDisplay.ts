@@ -190,7 +190,7 @@ export function getPermissionDisplay(permission: PermissionDefinition): Permissi
   if (permission.key === qtmPermission) {
     return {
       title: "QTM Workspace",
-      summary: description || "Personal access to the QTM workspace for the designated account only.",
+      summary: description || "Personal workspace access granted per account by the QTM owner.",
       categoryLabel: category.label,
       categoryDescription: category.description,
     };

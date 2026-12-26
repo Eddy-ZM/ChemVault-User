@@ -111,7 +111,13 @@ describe("QTM handoff", () => {
         new Request("https://user.chemvault.science/api/auth/handoff/qtm-status", {
           headers: { Authorization: "Bearer " + proof },
         })));
-      expect((await status(reply.access.proof)).status).toBe(200);
+      const checked = await status(reply.access.proof);
+      expect(checked.status).toBe(200);
+      expect(checked.headers.get("cache-control")).toContain("no-store");
+      expect(await checked.json()).toEqual({ allowed: true, subject: user.id });
+      const wrong = { ...env, DB: createHandoffDb(null, { ...user, id: "different_user" }) };
+      expect((await status(reply.access.proof, wrong)).status).toBe(403);
+      expect((await callVerify(token, undefined, wrong)).status).toBe(403);
       const denied = { ...env, DB: createHandoffDb("deny", user, "service:qtm:access") };
       expect((await status(reply.access.proof, denied)).status).toBe(403);
       expect((await status(token)).status).toBe(401);

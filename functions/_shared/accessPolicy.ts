@@ -68,6 +68,7 @@ const workspaceSignIn = "codex.access";
 interface Grant {
   key: string;
   effect: "allow" | "deny";
+  qtmOwnerApproved?: boolean;
 }
 
 export interface AccessRules {
@@ -90,17 +91,24 @@ export function decidePermission(rules: AccessRules, key: string): AccessDecisio
   if (!rules.active) return { allowed: false, reason: "user_inactive" };
   if (isMailRoleManagedPermissionKey(key)) return { allowed: false, reason: "missing_permission" };
 
-  // A single personal workspace. Grants and privileged roles cannot extend eligibility.
+  // Check QTM before any privileged role shortcuts. Ordinary allow rows and
+  // legacy service switches cannot grant access to a personal workspace.
   if (key === qtmPermission) {
-    if (!rules.bootstrapPermissions.includes(key)) return { allowed: false, reason: "missing_permission" };
+    if (rules.services.some((s) => s.key === "qtm" && s.status !== "active")) {
+      return { allowed: false, reason: "service_disabled" };
+    }
     if (rules.userPermissions.some((g) => g.key === key && g.effect === "deny")) {
       return { allowed: false, reason: "denied_by_user_permission" };
     }
     if (rules.rolePermissions.some((g) => g.key === key && g.effect === "deny")) {
       return { allowed: false, reason: "denied_by_role_permission" };
     }
-    return { allowed: true, reason: rules.userPermissions.some((g) => g.key === key && g.effect === "allow")
-      ? "allowed_by_user_permission" : "allowed_by_bootstrap_identity" };
+    if (rules.userPermissions.some((g) => g.key === key && g.effect === "allow" && g.qtmOwnerApproved === true)) {
+      return { allowed: true, reason: "allowed_by_user_permission" };
+    }
+    return rules.bootstrapPermissions.includes(key)
+      ? { allowed: true, reason: "allowed_by_bootstrap_identity" }
+      : { allowed: false, reason: "missing_permission" };
   }
   const representative = key === representativeEntry || key === representativeFeatures;
   const privileged = privilegedDecision(rules.systemRole);

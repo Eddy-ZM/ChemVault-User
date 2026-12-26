@@ -10,7 +10,7 @@ import {
   type AccessDecision,
   type AccessRules,
 } from "./accessPolicy";
-import { isQtmOwner } from "./qtmAccess";
+import { isQtmOwner, isQtmOwnerId, qtmIssuerSql } from "./qtmAccess";
 import { requireUser } from "./auth";
 import { publicUserColumns } from "./db";
 import { ApiError } from "./responses";
@@ -21,6 +21,7 @@ import type {
   Env,
   MailAccountRow,
   PermissionEffect,
+  PermissionGrant,
   PublicMailAccount,
   SystemRole,
   UserRow,
@@ -94,6 +95,16 @@ export function evaluateAccessCheck(
   return { allowed: false, reason: "missing_permission" };
 }
 
+// Grant provenance is computed on the server, never taken from the request.
+// Hide legacy allows from the editor so the owner can explicitly approve
+// them. Leave every deny in force, regardless of its origin.
+export function directGrant(key: string, effect: PermissionEffect, issuer?: string | null): PermissionGrant[] {
+  if (key === qtmPermission && effect === "allow") {
+    return isQtmOwnerId(issuer) ? [{ key, effect, qtmOwnerApproved: true }] : [];
+  }
+  return isMailRoleManagedPermissionKey(key) ? [] : [{ key, effect }];
+}
+
 export async function loadAccessSnapshot(db: D1Database, user: UserRow): Promise<AccessSnapshot> {
   const [rolePermissions, userPermissions, services, pages] = await Promise.all([
     db
@@ -101,9 +112,9 @@ export async function loadAccessSnapshot(db: D1Database, user: UserRow): Promise
       .bind(user.system_role || "user")
       .all<{ key: string; effect: PermissionEffect }>(),
     db
-      .prepare(`SELECT permission_key AS key, effect FROM user_permissions WHERE user_id = ?`)
+      .prepare(`SELECT permission_key AS key, effect, ${qtmIssuerSql} AS issuer FROM user_permissions WHERE user_id = ?`)
       .bind(user.id)
-      .all<{ key: string; effect: PermissionEffect }>(),
+      .all<{ key: string; effect: PermissionEffect; issuer: string | null }>(),
     db
       .prepare(`SELECT service_key AS key, status FROM service_access WHERE user_id = ?`)
       .bind(user.id)
@@ -116,7 +127,7 @@ export async function loadAccessSnapshot(db: D1Database, user: UserRow): Promise
 
   return {
     rolePermissions: (rolePermissions.results || []).filter((grant) => !isMailRoleManagedPermissionKey(grant.key)),
-    userPermissions: (userPermissions.results || []).filter((grant) => !isMailRoleManagedPermissionKey(grant.key)),
+    userPermissions: (userPermissions.results || []).flatMap(({ key, effect, issuer }) => directGrant(key, effect, issuer)),
     services: (services.results || []).filter((grant) => !isMailRoleManagedServiceKey(grant.key)),
     pages: pages.results || [],
   };
@@ -168,7 +179,10 @@ export async function enrichPublicUser<T extends { id: string }>(db: D1Database,
 
   return {
     permissions,
-    services: (services.results || []).map((row) => row.service_key),
+    services: [
+      ...(services.results || []).map((row) => row.service_key).filter((key) => key !== "qtm"),
+      ...(permissions.includes(qtmPermission) ? ["qtm"] : []),
+    ],
     pages: (pages.results || []).map((row) => row.page_key),
     mailAccount,
   };
